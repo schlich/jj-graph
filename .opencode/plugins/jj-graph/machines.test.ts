@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { createActor, SimulatedClock } from "xstate"
 import type { State } from "./model"
 import { backoff, changed, connect, published, RETRIES, type SourceClient } from "./source.machine"
-import { badge, bindings, hints, selectedKey, viewMachine, type Rows, type Surface } from "./view.machine"
+import { badge, bindings, hints, selectedKey, viewMachine, type PlanFacts, type Rows, type Surface } from "./view.machine"
 
 // Settle the promise callbacks the read actor chains on a client's answer.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -182,14 +182,38 @@ function summaryOf(head: string) {
   }
 }
 
-const rows = (graphKeys: string[], plan: string[] = []): Rows => ({ graph: graphKeys, plan, jjr: [], ops: [] })
+const rows = (graphKeys: string[], plan: string[] = []): Rows => ({ graph: graphKeys, plan, jjr: [], ops: [], ci: [] })
 
 function view(surface: Surface = "gui") {
   const actor = createActor(viewMachine, { input: { surface } }).start()
   const emitted: { type: string }[] = []
-  for (const type of ["copy", "scroll", "refresh", "fullscreen", "close"] as const)
+  for (const type of ["copy", "scroll", "refresh", "fullscreen", "close", "act", "palette", "plan", "prompt", "restore"] as const)
     actor.on(type, (event) => emitted.push(event))
   return { actor, emitted }
+}
+
+/**
+ * A desktop panel on a small graph: the working copy on two changes that can
+ * still be rewritten, over an immutable trunk bookmarked main, and three
+ * operations, newest first.
+ */
+function graphView(plan: PlanFacts = { steps: 0, redo: 0, stale: false }) {
+  const panel = view("gui")
+  panel.actor.send({ type: "FOCUS" })
+  panel.actor.send({
+    type: "ROWS",
+    rows: { graph: ["wc", "top", "mid", "trunk"], plan: [], jjr: [], ops: ["op3", "op2", "op1"], ci: [] },
+    wc: "wc",
+    allowed: {
+      wc: ["new", "describe", "squash", "squash-into", "abandon", "move", "diff"],
+      top: ["new", "edit", "describe", "squash-into", "abandon", "move", "diff"],
+      mid: ["new", "edit", "describe", "abandon", "move", "diff"],
+      trunk: ["new", "bookmark-move", "diff"],
+    },
+    mutable: ["wc", "top", "mid"],
+    plan,
+  })
+  return panel
 }
 
 describe("graph view", () => {
@@ -210,7 +234,8 @@ describe("graph view", () => {
 
   test("the hint line lists each surface's keys and dims what the machine would refuse", () => {
     const labels = (surface: Surface) => hints(view(surface).actor.getSnapshot()).map((h) => h.hint)
-    expect(labels("gui")).toEqual(["j/k", "h/l", "⏎", "y", "r"])
+    // The desktop app adds dry-running a typed command and drawing another revset.
+    expect(labels("gui")).toEqual(["j/k", "h/l", "⏎", "y", "r", ":", "/"])
     expect(labels("panel")).toEqual(["j/k", "h/l", "⏎", "y", "r", "f", "esc"])
     expect(labels("screen")).toEqual(["j/k", "h/l", "⏎", "y", "r", "esc"])
 
@@ -225,16 +250,43 @@ describe("graph view", () => {
   })
 
   test("no key does two things in one mode", () => {
+    const unique = (actor: ReturnType<typeof view>["actor"]) => {
+      const keys = bindings(actor.getSnapshot()).flatMap((b) => [...b.gui, ...b.tui.split(",")]).filter(Boolean)
+      const gui = bindings(actor.getSnapshot()).flatMap((b) => b.gui)
+      const tui = bindings(actor.getSnapshot()).flatMap((b) => b.tui.split(",")).filter(Boolean)
+      expect(new Set(gui).size).toBe(gui.length)
+      expect(new Set(tui).size).toBe(tui.length)
+      expect(keys.length).toBeGreaterThan(0)
+    }
     for (const surface of ["gui", "panel", "screen"] as const) {
       const { actor } = view(surface)
       actor.send({ type: "ROWS", rows: rows(["a"]), wc: null })
       for (const open of [false, true]) {
         if (open) actor.send({ type: "OPEN" })
-        const keys = bindings(actor.getSnapshot()).flatMap((b) => [...b.gui, ...b.tui.split(",")]).filter(Boolean)
-        const gui = bindings(actor.getSnapshot()).flatMap((b) => b.gui)
-        expect(new Set(gui).size).toBe(gui.length)
-        expect(keys.length).toBeGreaterThan(0)
+        unique(actor)
       }
+    }
+    // The desktop app's own modes: choosing a destination, and looking back.
+    const gui = graphView()
+    gui.actor.send({ type: "ACT", action: "move" })
+    expect(gui.actor.getSnapshot().matches({ mode: "pick" })).toBe(true)
+    unique(gui.actor)
+    gui.actor.send({ type: "BACK" })
+    gui.actor.send({ type: "TRAVEL", by: -1 })
+    expect(gui.actor.getSnapshot().matches({ mode: "past" })).toBe(true)
+    unique(gui.actor)
+  })
+
+  test("the TUI declares none of the desktop app's graph keys", () => {
+    for (const surface of ["panel", "screen"] as const) {
+      const { actor, emitted } = view(surface)
+      actor.send({ type: "ROWS", rows: rows(["a", "b"]), wc: "a", allowed: { a: ["new", "move"], b: ["new"] } })
+      expect(bindings(actor.getSnapshot()).some((b) => b.event.type === "ACT" || b.event.type === "PLAN")).toBe(false)
+      // Nor does the machine act for it, should the event arrive anyway.
+      actor.send({ type: "PROMPT", kind: "command" })
+      actor.send({ type: "TRAVEL", by: -1 })
+      expect(emitted.filter((event) => event.type === "prompt")).toEqual([])
+      expect(actor.getSnapshot().matches({ mode: "normal" })).toBe(true)
     }
   })
 
@@ -275,7 +327,7 @@ describe("graph view", () => {
     expect(actor.getSnapshot().matches({ mode: "normal" })).toBe(true)
     expect(selectedKey(actor.getSnapshot().context)).toBe("b")
     actor.send({ type: "PREV_SECTION" })
-    expect(actor.getSnapshot().context.section).toBe("ops")
+    expect(actor.getSnapshot().context.section).toBe("ci")
     actor.send({ type: "NEXT_SECTION" })
     expect(actor.getSnapshot().context.section).toBe("graph")
   })
@@ -315,5 +367,185 @@ describe("graph view", () => {
     screen.actor.send({ type: "FULLSCREEN" })
     screen.actor.send({ type: "CLOSE" })
     expect(screen.emitted).toEqual([{ type: "close" }])
+  })
+})
+
+describe("graph operations (desktop app)", () => {
+  test("a key acts on the selected change, only where the change allows it", () => {
+    const { actor, emitted } = graphView()
+    // The graph starts on the working copy, which cannot be edited: it already is the working copy.
+    actor.send({ type: "ACT", action: "edit" })
+    expect(emitted).toEqual([])
+    actor.send({ type: "ACT", action: "describe" })
+    expect(emitted).toEqual([{ type: "act", action: "describe", key: "wc", at: null }])
+    // Immutable history takes a child, and nothing that rewrites it.
+    actor.send({ type: "LAST" })
+    actor.send({ type: "ACT", action: "abandon" })
+    actor.send({ type: "ACT", action: "new" })
+    expect(emitted).toEqual([
+      { type: "act", action: "describe", key: "wc", at: null },
+      { type: "act", action: "new", key: "trunk", at: null },
+    ])
+    // Outside the graph a change's keys do nothing.
+    actor.send({ type: "SHOW", section: "ops" })
+    expect(actor.getSnapshot().can({ type: "ACT", action: "new" })).toBe(false)
+  })
+
+  test("the hint line names what the selected change allows", () => {
+    const { actor } = graphView()
+    const shown = () => hints(actor.getSnapshot()).map((hint) => hint.label)
+    expect(shown()).toContain("describe")
+    expect(shown()).not.toContain("edit")
+    actor.send({ type: "SELECT", key: "top" })
+    expect(shown()).toContain("edit")
+    actor.send({ type: "LAST" })
+    expect(shown()).not.toContain("describe")
+    expect(shown()).toContain("new")
+  })
+
+  test("a move asks for its destination, skipping the change itself, and emits both", () => {
+    const { actor, emitted } = graphView()
+    actor.send({ type: "SELECT", key: "top" })
+    actor.send({ type: "ACT", action: "move" })
+    expect(badge(actor.getSnapshot())).toBe("PICK")
+    expect(actor.getSnapshot().context.pick).toEqual({ action: "move", source: "top", target: null })
+    // Nothing to choose until a destination is.
+    expect(actor.getSnapshot().can({ type: "CHOOSE" })).toBe(false)
+    actor.send({ type: "MOVE", by: -1 })
+    expect(actor.getSnapshot().context.pick?.target).toBe("wc")
+    actor.send({ type: "MOVE", by: 1 })
+    expect(actor.getSnapshot().context.pick?.target).toBe("mid")
+    actor.send({ type: "CHOOSE" })
+    expect(emitted).toEqual([{ type: "act", action: "move", key: "top", target: "mid", at: null }])
+    expect(actor.getSnapshot().matches({ mode: "normal" })).toBe(true)
+    // The change that moved stays selected.
+    expect(selectedKey(actor.getSnapshot().context)).toBe("top")
+  })
+
+  test("a squash lands only on a change that can still be rewritten", () => {
+    const { actor, emitted } = graphView()
+    actor.send({ type: "ACT", action: "squash-into" })
+    actor.send({ type: "LAST" })
+    expect(actor.getSnapshot().context.pick?.target).toBe("mid")
+    // Immutable history is not a destination, by click or by pointer.
+    actor.send({ type: "PICK", key: "trunk" })
+    actor.send({ type: "HOVER", key: "trunk" })
+    expect(actor.getSnapshot().context.pick?.target).toBe("mid")
+    expect(emitted).toEqual([])
+    actor.send({ type: "PICK", key: "top" })
+    expect(emitted).toEqual([{ type: "act", action: "squash-into", key: "wc", target: "top", at: null }])
+  })
+
+  test("cancelling a pick moves nothing, and neither does the change going away", () => {
+    const { actor, emitted } = graphView()
+    actor.send({ type: "ACT", action: "move" })
+    actor.send({ type: "MOVE", by: 1 })
+    actor.send({ type: "BACK" })
+    expect(actor.getSnapshot().matches({ mode: "normal" })).toBe(true)
+    actor.send({ type: "ACT", action: "move" })
+    actor.send({ type: "ROWS", rows: { graph: ["top", "mid", "trunk"], plan: [], jjr: [], ops: [], ci: [] }, wc: null })
+    expect(actor.getSnapshot().matches({ mode: "normal" })).toBe(true)
+    expect(emitted).toEqual([])
+  })
+
+  test("a bookmark move carries its bookmark to the destination", () => {
+    const { actor, emitted } = graphView()
+    actor.send({ type: "LAST" })
+    actor.send({ type: "ACT", action: "bookmark-move", name: "main" })
+    actor.send({ type: "FIRST" })
+    actor.send({ type: "CHOOSE" })
+    expect(emitted).toEqual([{ type: "act", action: "bookmark-move", key: "trunk", target: "wc", name: "main", at: null }])
+  })
+
+  test("the plan's keys work while they apply, and the hint line shows them only then", () => {
+    const empty = graphView()
+    for (const action of ["undo", "redo", "apply", "discard"] as const)
+      expect(empty.actor.getSnapshot().can({ type: "PLAN", action })).toBe(false)
+    expect(hints(empty.actor.getSnapshot()).map((h) => h.label)).not.toContain("apply")
+
+    const open = graphView({ steps: 2, redo: 0, stale: false })
+    expect(hints(open.actor.getSnapshot()).map((h) => h.label)).toEqual(expect.arrayContaining(["undo", "apply", "discard"]))
+    open.actor.send({ type: "PLAN", action: "redo" })
+    open.actor.send({ type: "PLAN", action: "apply" })
+    expect(open.emitted).toEqual([{ type: "plan", action: "apply" }])
+
+    // A stale plan cannot be applied until it is undone far enough.
+    const stale = graphView({ steps: 1, redo: 1, stale: true })
+    expect(stale.actor.getSnapshot().can({ type: "PLAN", action: "apply" })).toBe(false)
+    expect(stale.actor.getSnapshot().can({ type: "PLAN", action: "undo" })).toBe(true)
+    expect(stale.actor.getSnapshot().can({ type: "PLAN", action: "redo" })).toBe(true)
+    expect(stale.actor.getSnapshot().can({ type: "PLAN", action: "discard" })).toBe(true)
+  })
+
+  test("looking back steps through the operations; the newest is now unless a plan is open", () => {
+    const { actor } = graphView()
+    actor.send({ type: "TRAVEL", by: -1 })
+    expect(badge(actor.getSnapshot())).toBe("HISTORY")
+    expect(actor.getSnapshot().context.viewing).toBe("op2")
+    actor.send({ type: "TRAVEL", by: -1 })
+    expect(actor.getSnapshot().context.viewing).toBe("op1")
+    // The oldest operation is as far back as it goes.
+    actor.send({ type: "TRAVEL", by: -1 })
+    expect(actor.getSnapshot().context.viewing).toBe("op1")
+    actor.send({ type: "TRAVEL", by: 1 })
+    actor.send({ type: "TRAVEL", by: 1 })
+    expect(actor.getSnapshot().matches({ mode: "normal" })).toBe(true)
+
+    // With a dry run open, the newest operation is the repository without the plan.
+    const dry = graphView({ steps: 1, redo: 0, stale: false })
+    dry.actor.send({ type: "TRAVEL", by: -1 })
+    expect(dry.actor.getSnapshot().context.viewing).toBe("op3")
+  })
+
+  test("the past can be read and restored to, not changed", () => {
+    const { actor, emitted } = graphView()
+    actor.send({ type: "TRAVEL", by: -1 })
+    // The panel sends the past's rows, which allow only reading.
+    const read = ["diff", "evolog"] as const
+    actor.send({
+      type: "ROWS",
+      rows: { graph: ["wc", "top", "mid", "trunk"], plan: [], jjr: [], ops: ["op3", "op2", "op1"], ci: [] },
+      wc: "wc",
+      allowed: { wc: [...read], top: [...read], mid: [...read], trunk: [...read] },
+    })
+    actor.send({ type: "ACT", action: "describe" })
+    actor.send({ type: "ACT", action: "diff" })
+    expect(emitted).toEqual([{ type: "act", action: "diff", key: "wc", at: "op2" }])
+    actor.send({ type: "RESTORE" })
+    expect(emitted.at(-1)).toEqual({ type: "restore", op: "op2" })
+    expect(actor.getSnapshot().matches({ mode: "normal" })).toBe(true)
+  })
+
+  test("from the operation log: restore to one, or look at the graph it left", () => {
+    const { actor, emitted } = graphView()
+    actor.send({ type: "SHOW", section: "ops" })
+    // The newest operation is now: nothing to look back at or restore to.
+    expect(actor.getSnapshot().can({ type: "LOOK" })).toBe(false)
+    expect(actor.getSnapshot().can({ type: "RESTORE" })).toBe(false)
+    actor.send({ type: "MOVE", by: 2 })
+    actor.send({ type: "RESTORE" })
+    expect(emitted).toEqual([{ type: "restore", op: "op1" }])
+    actor.send({ type: "LOOK" })
+    expect(actor.getSnapshot().context.section).toBe("graph")
+    expect(actor.getSnapshot().context.viewing).toBe("op1")
+    actor.send({ type: "NOW" })
+    expect(badge(actor.getSnapshot())).toBe("NORMAL")
+  })
+
+  test("space offers every operation on the change, and @ goes back to the working copy", () => {
+    const { actor, emitted } = graphView()
+    actor.send({ type: "LAST" })
+    actor.send({ type: "PALETTE" })
+    expect(emitted).toEqual([{ type: "palette", key: "trunk", at: null }])
+    actor.send({ type: "WC" })
+    expect(selectedKey(actor.getSnapshot().context)).toBe("wc")
+  })
+
+  test("prompts are the desktop app's, and only from the list", () => {
+    const { actor, emitted } = graphView()
+    actor.send({ type: "PROMPT", kind: "command" })
+    actor.send({ type: "OPEN" })
+    actor.send({ type: "PROMPT", kind: "revset" })
+    expect(emitted).toEqual([{ type: "prompt", kind: "command" }])
   })
 })

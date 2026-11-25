@@ -37,6 +37,8 @@ export interface Diagnostic {
   readonly severity: "error" | "warning" | "info"
   readonly message: string
   readonly suggestedCommand?: string | null
+  /** The fix as arguments a dry run takes, when it can be dry-run. */
+  readonly suggestedArgs?: readonly string[] | null
   readonly affectedChanges?: readonly string[]
 }
 
@@ -125,6 +127,37 @@ export const isUnavailable = (value: Published | undefined): value is { readonly
 
 export const short = (id: string, n = 8) => id.slice(0, n)
 export const title = (description: string) => description.split("\n", 1)[0]?.trim() || "(no description)"
+
+/**
+ * A graph row's key: the change id, which the selection follows while the plan
+ * rewrites the commit under it. Divergent changes share their change id, and a
+ * hidden commit may share it with its successor, so those add their commit.
+ */
+export const rowKey = (node: Pick<Node, "change" | "id" | "divergent" | "hidden">) =>
+  node.divergent || node.hidden ? `${node.change}/${node.id.slice(0, 12)}` : node.change
+
+/** What the dry run did to a change: made it, rewrote it, or moved it because its ancestry moved. */
+export type PlanStatus = "new" | "edited" | "followed"
+
+export function planStatus(state: State, node: Node, touched: ReadonlySet<string> = new Set(state.touched)): PlanStatus | null {
+  if (!state.baseline) return null
+  const was = state.baseline[node.change]
+  if (was === undefined) return "new"
+  if (was === node.id) return null
+  return touched.has(node.change) ? "edited" : "followed"
+}
+
+/** How long ago, as a few characters: now, 5m, 3h, 2d, 4mo. */
+export function ago(time: string, now = Date.now()) {
+  const seconds = Math.max(0, (now - new Date(time).getTime()) / 1000)
+  if (!Number.isFinite(seconds)) return ""
+  if (seconds < 90) return "now"
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`
+  if (seconds < 86400) return `${Math.round(seconds / 3600)}h`
+  if (seconds < 86400 * 60) return `${Math.round(seconds / 86400)}d`
+  if (seconds < 86400 * 365 * 2) return `${Math.round(seconds / (86400 * 30))}mo`
+  return `${Math.round(seconds / (86400 * 365))}y`
+}
 
 export function summarize(state: State): Summary {
   const wc = state.nodes.find((node) => node.wc)
@@ -246,6 +279,58 @@ export interface Lanes {
 }
 
 /**
+ * The revisions in `jj log`'s order: each line of development drawn in one run,
+ * the working copy's first. jj-graph lists revisions newest first, so two
+ * branches whose changes were made in turns come out interleaved, and every
+ * switch between them costs the drawing a lane and a crossing. This keeps the
+ * revisions topological (every change above its parents) and walks each branch
+ * down its first parents until it reaches a change another branch still has to
+ * come down to, as jj's own log graph does.
+ */
+export function order<T extends Pick<Node, "id" | "wc" | "edges">>(nodes: readonly T[]): T[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]))
+  const parentsOf = (node: T) =>
+    node.edges.flatMap((edge) => (edge.to !== null && byId.has(edge.to) ? [byId.get(edge.to)!] : []))
+  // Children each revision waits for before it can be drawn.
+  const waiting = new Map(nodes.map((node) => [node.id, 0]))
+  const children = new Map<string, T[]>()
+  for (const node of nodes)
+    for (const parent of parentsOf(node)) {
+      waiting.set(parent.id, waiting.get(parent.id)! + 1)
+      children.set(parent.id, [...(children.get(parent.id) ?? []), node])
+    }
+  // The working copy's branch first: the heads it is under, or it alone.
+  const above = new Set<string>()
+  const wc = nodes.find((node) => node.wc)
+  for (let next = wc ? [wc] : []; next.length > 0; ) {
+    const node = next.pop()!
+    if (above.has(node.id)) continue
+    above.add(node.id)
+    next.push(...(children.get(node.id) ?? []))
+  }
+  const heads = nodes.filter((node) => waiting.get(node.id) === 0)
+  const first = heads.filter((node) => above.has(node.id))
+  const drawn = new Set<string>()
+  const out: T[] = []
+  for (const head of [...first, ...heads.filter((node) => !above.has(node.id))]) {
+    const stack = [head]
+    while (stack.length > 0) {
+      const node = stack.pop()!
+      if (drawn.has(node.id) || waiting.get(node.id)! > 0) continue
+      drawn.add(node.id)
+      out.push(node)
+      const parents = parentsOf(node)
+      for (const parent of parents) waiting.set(parent.id, waiting.get(parent.id)! - 1)
+      // The first parent on top, so the branch continues straight down.
+      for (let i = parents.length - 1; i >= 0; i--) stack.push(parents[i])
+    }
+  }
+  // A DAG leaves nothing behind; stay total anyway.
+  for (const node of nodes) if (!drawn.has(node.id)) out.push(node)
+  return out
+}
+
+/**
  * The lanes of `jj log`, from jj-graph's own web layout: one column per line of
  * development, two characters wide, with `│` (`╎` for an elided ancestry) where
  * an edge passes a row and the node's glyph in its own lane.
@@ -280,8 +365,9 @@ export function nodeGlyph(node: Node) {
 export function graphRows(state: State): Row[] {
   const touched = new Set(state.touched)
   const byCommit = new Map(state.nodes.map((node) => [node.id, node]))
-  const drawn = lanes(state.nodes)
-  return state.nodes.map((node, index) => {
+  const nodes = order(state.nodes)
+  const drawn = lanes(nodes)
+  return nodes.map((node, index) => {
     const was = state.baseline?.[node.change]
     const refs = [
       ...node.bookmarks.map((b) => `${b.name}${b.conflict ? "??" : ""}`),
@@ -295,9 +381,10 @@ export function graphRows(state: State): Row[] {
     if (node.hidden) flags.push("hidden")
     if (node.empty) flags.push("empty")
     else if (!node.immutable && node.files > 0) flags.push(`${node.files} file${node.files === 1 ? "" : "s"}`)
-    if (touched.has(node.change)) flags.push("edited by plan")
-    else if (was !== undefined && was !== node.id) flags.push("auto-rebased")
-    if (state.baseline && was === undefined) flags.push("new")
+    const status = planStatus(state, node, touched)
+    if (status === "edited" || (status === "new" && touched.has(node.change))) flags.push("edited by plan")
+    else if (status === "followed") flags.push(state.rewound ? "restored" : "auto-rebased")
+    if (status === "new") flags.push("new")
     const verified = state.jjr.verification[node.change]
     if (verified && verified !== "unknown") flags.push(verified)
     const parents = node.edges.map((edge) =>
@@ -313,7 +400,7 @@ export function graphRows(state: State): Row[] {
             ? "idle"
             : "ok"
     return {
-      key: node.change,
+      key: rowKey(node),
       tone,
       lanes: drawn[index],
       glyph: nodeGlyph(node),

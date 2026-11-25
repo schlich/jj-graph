@@ -1,14 +1,43 @@
-/* The jj graph panel, in the app's own colors where it publishes them. */
+/* The jj graph panel, in the app's own colours where it publishes them. */
 .jjg {
-  --jjg-text: var(--v2-text-text-base, currentColor);
-  --jjg-muted: var(--v2-text-text-muted, color-mix(in srgb, currentColor 60%, transparent));
-  --jjg-bg: var(--v2-background-bg-base, transparent);
-  --jjg-raised: var(--v2-background-bg-layer-01, color-mix(in srgb, currentColor 8%, transparent));
-  --jjg-border: var(--v2-border-border-muted, color-mix(in srgb, currentColor 15%, transparent));
-  --jjg-ok: var(--icon-success-base, #3fa46a);
-  --jjg-warn: var(--icon-warning-base, #c28a1e);
-  --jjg-error: var(--icon-critical-base, #d64545);
-  --jjg-busy: var(--icon-info-base, #3d7fd6);
+  /* The app's tokens, with fallbacks for a page that has none. */
+  --jjg-text: var(--v2-text-text-base, #161616);
+  --jjg-muted: var(--v2-text-text-muted, #5c5c5c);
+  --jjg-faint: var(--v2-text-text-faint, #8a8a8a);
+  --jjg-bg: var(--v2-background-bg-base, #ffffff);
+  --jjg-layer: var(--v2-background-bg-layer-01, #fafafa);
+  --jjg-layer-2: var(--v2-background-bg-layer-02, #f2f2f2);
+  --jjg-line: var(--v2-border-border-muted, rgb(0 0 0 / 0.08));
+  --jjg-line-strong: var(--v2-border-border-base, rgb(0 0 0 / 0.12));
+  --jjg-accent: var(--v2-text-text-accent, #3b5cf6);
+  --jjg-focus: var(--v2-border-border-focus, var(--jjg-accent));
+  --jjg-ok: var(--v2-state-fg-success, #198b43);
+  --jjg-warn: var(--v2-state-fg-warning, #a87f1c);
+  --jjg-error: var(--v2-state-fg-danger, #b82d35);
+  --jjg-busy: var(--v2-state-fg-info, #3250df);
+  --jjg-past-bg: var(--v2-state-bg-info, #ecf1fe);
+  /* jj's own: the working copy green as in `jj log`, change ids magenta, bookmarks violet, the plan orange. */
+  --jjg-wc: var(--jjg-ok);
+  --jjg-change: var(--v2-pink-800, #c83d8b);
+  --jjg-bookmark: var(--v2-purple-800, #5230c2);
+  --jjg-bookmark-bg: var(--v2-purple-100, #ebecfe);
+  --jjg-plan: var(--v2-orange-700, #ee7330);
+  --jjg-plan-text: var(--v2-orange-900, #b35624);
+  --jjg-plan-bg: var(--v2-orange-100, #fdf2ed);
+  /* Divergence in a yellow dark enough to read on light backgrounds. */
+  --jjg-divergent: var(--v2-yellow-900, #ac8833);
+  --jjg-divergent-text: var(--v2-yellow-1000, #8e7231);
+  /* The drawing: nodes and edges a step quieter than text, immutable history quieter still. */
+  --jjg-node: color-mix(in oklab, var(--jjg-text) 78%, var(--jjg-bg));
+  --jjg-edge: color-mix(in oklab, var(--jjg-text) 36%, var(--jjg-bg));
+  --jjg-spine: color-mix(in oklab, var(--jjg-text) 16%, var(--jjg-bg));
+  --jjg-immutable: color-mix(in oklab, var(--jjg-text) 42%, var(--jjg-bg));
+  --jjg-band: color-mix(in oklab, var(--jjg-accent) 10%, var(--jjg-bg));
+  --jjg-band-quiet: color-mix(in oklab, var(--jjg-accent) 5%, var(--jjg-bg));
+  --jjg-band-hover: color-mix(in oklab, var(--jjg-text) 4%, var(--jjg-bg));
+  --jjg-band-target: color-mix(in oklab, var(--jjg-accent) 18%, var(--jjg-bg));
+  --jjg-mono-font: var(--jjg-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+  color-scheme: light;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -16,78 +45,782 @@
   color: var(--jjg-text);
   background: var(--jjg-bg);
   font-size: 13px;
+  line-height: 1.35;
   outline: none;
+  position: relative;
 }
+.jjg[data-scheme="dark"] {
+  --jjg-change: var(--v2-pink-400, #f799c6);
+  --jjg-bookmark: var(--v2-purple-400, #9e99f7);
+  --jjg-bookmark-bg: color-mix(in oklab, var(--v2-purple-600, #7152f4) 20%, var(--jjg-bg));
+  --jjg-plan: var(--v2-orange-600, #ff8648);
+  --jjg-plan-text: var(--v2-orange-400, #ffc1a4);
+  --jjg-plan-bg: color-mix(in oklab, var(--v2-orange-600, #ff8648) 13%, var(--jjg-bg));
+  --jjg-divergent: var(--jjg-warn);
+  --jjg-divergent-text: var(--jjg-warn);
+  --jjg-past-bg: color-mix(in oklab, var(--jjg-busy) 15%, var(--jjg-bg));
+  --jjg-node: color-mix(in oklab, var(--jjg-text) 84%, var(--jjg-bg));
+  --jjg-edge: color-mix(in oklab, var(--jjg-text) 40%, var(--jjg-bg));
+  --jjg-spine: color-mix(in oklab, var(--jjg-text) 18%, var(--jjg-bg));
+  --jjg-band: color-mix(in oklab, var(--jjg-accent) 18%, var(--jjg-bg));
+  --jjg-band-quiet: color-mix(in oklab, var(--jjg-accent) 9%, var(--jjg-bg));
+  --jjg-band-hover: color-mix(in oklab, var(--jjg-text) 6%, var(--jjg-bg));
+  --jjg-band-target: color-mix(in oklab, var(--jjg-accent) 28%, var(--jjg-bg));
+  color-scheme: dark;
+}
+/* Focus shows on the selected row, as a listbox shows its active option: the
+   accent bar is solid only while the panel has the keyboard. */
+
+/* ---------------------------------------------------------------- header and sections */
+
 .jjg-head {
   display: flex;
-  gap: 8px;
-  align-items: baseline;
-  padding: 10px 12px 4px;
+  gap: 6px;
+  align-items: center;
+  padding: 8px 8px 6px 12px;
+  min-width: 0;
 }
-.jjg-status {
-  margin-left: auto;
+.jjg-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.jjg-revset {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.jjg-muted {
+  font: 11.5px var(--jjg-mono-font);
   color: var(--jjg-muted);
+  background: var(--jjg-layer-2);
+  border: 1px solid var(--jjg-line);
+  border-radius: 5px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.jjg-revset:hover {
+  color: var(--jjg-text);
+  border-color: var(--jjg-line-strong);
+}
+.jjg-status {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--jjg-muted);
+  font-size: 12px;
+}
+.jjg-loader {
+  color: var(--jjg-muted);
+  flex: none;
 }
 .jjg-tabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   padding: 0 8px 6px;
-  border-bottom: 1px solid var(--jjg-border);
+  border-bottom: 1px solid var(--jjg-line);
 }
 .jjg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 0;
   background: none;
   color: var(--jjg-muted);
-  padding: 2px 6px;
-  border-radius: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
   cursor: pointer;
   font: inherit;
 }
+.jjg-tab:hover {
+  color: var(--jjg-text);
+  background: var(--jjg-band-hover);
+}
 .jjg-tab-on {
   color: var(--jjg-text);
-  background: var(--jjg-raised);
+  background: var(--jjg-layer-2);
   font-weight: 600;
 }
+.jjg-tab-key {
+  font: 10.5px var(--jjg-mono-font);
+  color: var(--jjg-faint);
+}
+.jjg-tab-count {
+  font: 600 10.5px var(--jjg-mono-font);
+  color: var(--jjg-plan-text);
+  background: var(--jjg-plan-bg);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+.jjg-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* ---------------------------------------------------------------- the plan, history and pick bars */
+
+.jjg-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid var(--jjg-line);
+  box-shadow: inset 3px 0 0 var(--jjg-bar-edge, transparent);
+  background: var(--jjg-bar-bg, var(--jjg-layer));
+}
+.jjg-bar-dry {
+  --jjg-bar-edge: var(--jjg-plan);
+  --jjg-bar-bg: var(--jjg-plan-bg);
+  --jjg-bar-ink: var(--jjg-plan-text);
+}
+.jjg-bar-dry.is-stale {
+  --jjg-bar-edge: var(--jjg-error);
+}
+.jjg-bar-past {
+  --jjg-bar-edge: var(--jjg-busy);
+  --jjg-bar-bg: var(--jjg-past-bg);
+  --jjg-bar-ink: var(--jjg-busy);
+}
+.jjg-bar-pick {
+  --jjg-bar-edge: var(--jjg-accent);
+  --jjg-bar-bg: var(--jjg-band-quiet);
+  --jjg-bar-ink: var(--jjg-accent);
+}
+.jjg-bar-text {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+button.jjg-bar-text {
+  cursor: pointer;
+}
+.jjg-bar-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--jjg-bar-ink, var(--jjg-muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jjg-bar-line {
+  font: 12px var(--jjg-mono-font);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jjg-bar-line.is-warn,
+.jjg-bar-warn {
+  color: var(--jjg-error);
+}
+.jjg-bar-muted {
+  color: var(--jjg-muted);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .jjg-bar {
+    animation: jjg-bar-in 160ms ease-out both;
+  }
+}
+@keyframes jjg-bar-in {
+  from {
+    opacity: 0;
+    translate: 0 -4px;
+  }
+}
+
+/* ---------------------------------------------------------------- lists */
+
 .jjg-list,
 .jjg-detail {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 6px 0;
-  font-family: var(--jjg-mono, ui-monospace, monospace);
+  overscroll-behavior: contain;
 }
-.jjg-detail {
-  padding: 8px 12px;
+.jjg-list {
+  padding: 4px 0;
 }
-.jjg-detail pre {
-  margin: 8px 0 0;
-  white-space: pre-wrap;
-  font: inherit;
-}
-.jjg-row {
-  padding: 1px 12px;
-  white-space: pre;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: default;
-}
-.jjg-row-on {
-  background: var(--jjg-raised);
-}
-.jjg:not(:focus-within) .jjg-row-on {
-  background: color-mix(in srgb, var(--jjg-raised) 50%, transparent);
-}
-.jjg-lanes {
-  color: var(--jjg-muted);
+.jjg-list-graph,
+.jjg-list-ci {
+  padding: 0;
 }
 .jjg-empty {
-  padding: 4px 12px;
+  padding: 8px 14px;
   margin: 0;
+  color: var(--jjg-muted);
+}
+.jjg-item {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 5px 12px;
+  min-width: 0;
+  cursor: default;
+}
+.jjg-item.is-quiet {
+  color: var(--jjg-muted);
+}
+.jjg-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.jjg-item-plan .jjg-item-label {
+  font: 12px var(--jjg-mono-font);
+}
+.jjg-item-plan .jjg-tone-busy {
+  color: var(--jjg-plan);
+}
+.jjg-item:hover {
+  background: var(--jjg-band-hover);
+}
+.jjg-item-on,
+.jjg-item-on:hover {
+  background: var(--jjg-band);
+  box-shadow: inset 3px 0 0 var(--jjg-accent);
+}
+.jjg:not(:focus-within) .jjg-item-on {
+  background: var(--jjg-band-quiet);
+}
+.jjg-item-glyph {
+  flex: none;
+  width: 1em;
+  text-align: center;
+}
+.jjg-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A diagnostic is a sentence: let it take two lines. */
+.jjg-item-jjr .jjg-item-label {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.jjg-item-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 11px var(--jjg-mono-font);
+  color: var(--jjg-muted);
+}
+
+/* ---------------------------------------------------------------- the graph */
+
+.jjg-graph {
+  position: relative;
+  min-width: 100%;
+}
+.jjg-svg {
+  position: absolute;
+  inset: 0 auto auto 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 1;
+}
+.jjg-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 0 10px 0 var(--jjg-text-x, 40px);
+  min-width: 0;
+  cursor: default;
+  contain: layout style;
+  transition: background-color 120ms ease-out;
+  --jjg-row-bg: var(--jjg-bg);
+  background: var(--jjg-row-bg);
+}
+.jjg-row:hover {
+  --jjg-row-bg: var(--jjg-band-hover);
+}
+.jjg-row.is-selected,
+.jjg-row.is-selected:hover {
+  --jjg-row-bg: var(--jjg-band);
+  box-shadow: inset 3px 0 0 var(--jjg-accent);
+  padding-right: 40px;
+}
+.jjg:not(:focus-within) .jjg-row.is-selected {
+  --jjg-row-bg: var(--jjg-band-quiet);
+  box-shadow: inset 3px 0 0 color-mix(in oklab, var(--jjg-accent) 55%, var(--jjg-bg));
+}
+.jjg-row.is-target,
+.jjg-row.is-target:hover {
+  --jjg-row-bg: var(--jjg-band-target);
+  box-shadow:
+    inset 3px 0 0 var(--jjg-accent),
+    inset 0 0 0 1px color-mix(in oklab, var(--jjg-accent) 60%, transparent);
+}
+.jjg-row.is-source > .jjg-line {
+  opacity: 0.55;
+}
+.jjg.is-picking .jjg-row {
+  cursor: copy;
+}
+.jjg.is-picking .jjg-row.is-source {
+  cursor: grabbing;
+}
+.jjg.is-dragging,
+.jjg.is-dragging .jjg-row {
+  cursor: grabbing;
+  user-select: none;
+}
+.jjg-row.is-mutable {
+  cursor: grab;
+}
+.jjg-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.jjg-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jjg-line-title .jjg-title {
+  font-weight: 500;
+}
+.jjg-row.is-wc .jjg-line-title .jjg-title:not(.is-untitled) {
+  font-weight: 600;
+}
+.jjg-row .jjg-title.is-untitled {
+  color: var(--jjg-muted);
+  font-style: italic;
+  font-weight: 400;
+}
+.jjg-at {
+  flex: none;
+  font: 700 11px var(--jjg-mono-font);
+  color: var(--jjg-bg);
+  background: var(--jjg-wc);
+  border-radius: 4px;
+  padding: 0 4px;
+  line-height: 15px;
+}
+.jjg-line-meta {
+  font: 11.5px var(--jjg-mono-font);
+  color: var(--jjg-muted);
+  gap: 7px;
+}
+.jjg-line-one {
+  font-size: 12.5px;
+  color: var(--jjg-muted);
+  gap: 8px;
+}
+.jjg-line-one .jjg-cid {
+  font-size: 11px;
+}
+.jjg-cid {
+  flex: none;
+  font-family: var(--jjg-mono-font);
+  color: var(--jjg-faint);
+}
+.jjg-cid b {
+  color: var(--jjg-change);
+  font-weight: 700;
+}
+.jjg-row.is-immutable .jjg-cid b {
+  color: inherit;
+  font-weight: 600;
+}
+.jjg-cid-mark {
+  color: var(--jjg-divergent-text);
+  font-weight: 700;
+}
+.jjg-commit {
+  flex: none;
+  color: var(--jjg-faint);
+}
+.jjg-commit.is-swapped {
+  color: var(--jjg-plan-text);
+}
+/* When the meta line runs out of room, the file count gives way first. */
+.jjg-fact {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jjg-age {
+  flex: none;
+  margin-left: auto;
+  padding-left: 6px;
+  font: 11px var(--jjg-mono-font);
+  color: var(--jjg-faint);
+}
+.jjg-flag {
+  flex: none;
+  font: 600 10.5px var(--jjg-mono-font);
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 15px;
+  color: var(--jjg-muted);
+  background: var(--jjg-layer-2);
+}
+.jjg-flag.is-conflict {
+  color: var(--jjg-error);
+  background: color-mix(in oklab, var(--jjg-error) 12%, var(--jjg-bg));
+}
+.jjg-flag.is-divergent {
+  color: var(--jjg-divergent-text);
+  background: color-mix(in oklab, var(--jjg-divergent) 14%, var(--jjg-bg));
+}
+.jjg-flag.is-plan {
+  color: var(--jjg-plan-text);
+  background: var(--jjg-plan-bg);
+}
+.jjg-flag.is-green {
+  color: var(--jjg-ok);
+  background: color-mix(in oklab, var(--jjg-ok) 12%, var(--jjg-bg));
+}
+.jjg-flag.is-red {
+  color: var(--jjg-error);
+  background: color-mix(in oklab, var(--jjg-error) 12%, var(--jjg-bg));
+}
+
+/* A bookmark is a tag hung on a change, not a branch the change is on. */
+.jjg-chip {
+  flex: none;
+  font: 600 10.5px var(--jjg-mono-font);
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: var(--jjg-muted);
+  background: var(--jjg-layer-2);
+  white-space: nowrap;
+}
+.jjg-chip-bm {
+  color: var(--jjg-bookmark);
+  background: var(--jjg-bookmark-bg);
+  border-radius: 2px 5px 5px 2px;
+  box-shadow: inset 2px 0 0 var(--jjg-bookmark);
+  padding-left: 7px;
+}
+.jjg-chip-bm.is-conflict {
+  color: var(--jjg-error);
+  box-shadow: inset 2px 0 0 var(--jjg-error);
+}
+.jjg-row.is-immutable .jjg-chip-bm {
+  background: transparent;
+}
+.jjg-chip-remote,
+.jjg-chip-tag,
+.jjg-chip-ws {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--jjg-line-strong);
+}
+.jjg-chip-wc {
+  color: var(--jjg-bg);
+  background: var(--jjg-wc);
+}
+.jjg-chip-flag {
+  color: var(--jjg-error);
+  background: color-mix(in oklab, var(--jjg-error) 12%, var(--jjg-bg));
+}
+.jjg-chip-warn {
+  color: var(--jjg-divergent-text);
+  background: color-mix(in oklab, var(--jjg-divergent) 14%, var(--jjg-bg));
+}
+.jjg-chip-plan {
+  color: var(--jjg-plan-text);
+  background: var(--jjg-plan-bg);
+}
+.jjg-row-menu {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  translate: 0 -50%;
+  z-index: 2;
+}
+
+/* Edges are quiet: they say what sits on what, and nothing else. */
+.jjg-edge {
+  fill: none;
+  stroke: var(--jjg-edge);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.jjg-edge.is-trunk {
+  stroke: var(--jjg-spine);
+  stroke-width: 3;
+}
+.jjg-edge.is-indirect {
+  stroke-dasharray: 0.1 4.5;
+  stroke-width: 2;
+}
+.jjg-edge.is-stub {
+  stroke: var(--jjg-immutable);
+  stroke-dasharray: 0.1 4;
+  stroke-width: 2;
+}
+.jjg-edge.is-lit {
+  stroke: var(--jjg-accent);
+  stroke-width: 2;
+}
+.jjg-edge.is-trunk.is-lit {
+  stroke-width: 3;
+  stroke: color-mix(in oklab, var(--jjg-accent) 55%, var(--jjg-spine));
+}
+.jjg-edge.is-picked {
+  stroke-dasharray: 3 3;
+  opacity: 0.55;
+}
+
+/* Nodes sit on a disc of their row's colour, so edges stop short of them. */
+.jjg-node {
+  --jjg-node-row: var(--jjg-bg);
+}
+.jjg-node.is-hover {
+  --jjg-node-row: var(--jjg-band-hover);
+}
+.jjg-node.is-selected {
+  --jjg-node-row: var(--jjg-band);
+}
+.jjg:not(:focus-within) .jjg-node.is-selected {
+  --jjg-node-row: var(--jjg-band-quiet);
+}
+.jjg-node.is-target {
+  --jjg-node-row: var(--jjg-band-target);
+}
+.jjg-halo {
+  fill: var(--jjg-node-row);
+}
+.jjg-mark {
+  fill: var(--jjg-node);
+  stroke: none;
+}
+.jjg-mark.is-empty {
+  fill: var(--jjg-node-row);
+  stroke: var(--jjg-node);
+  stroke-width: 1.6;
+}
+.jjg-mark.is-hidden {
+  fill: var(--jjg-node-row);
+  stroke: var(--jjg-immutable);
+  stroke-width: 1.4;
+  stroke-dasharray: 2 2;
+}
+.jjg-mark-immutable {
+  fill: var(--jjg-immutable);
+}
+.jjg-mark-conflict {
+  fill: var(--jjg-error);
+}
+.jjg-mark-cross {
+  stroke: var(--jjg-bg);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+.jjg-mark-divergent {
+  fill: var(--jjg-divergent);
+  stroke: var(--jjg-node-row);
+  stroke-width: 1.4;
+}
+.jjg-mark-wc-ring {
+  fill: var(--jjg-node-row);
+  stroke: var(--jjg-wc);
+  stroke-width: 2.2;
+}
+.jjg-mark-wc-dot {
+  fill: var(--jjg-wc);
+}
+.jjg-mark-wc-ring.is-conflict {
+  stroke: var(--jjg-error);
+}
+.jjg-mark-wc-dot.is-conflict {
+  fill: var(--jjg-error);
+}
+.jjg-plan-ring {
+  fill: none;
+  stroke: var(--jjg-plan);
+  stroke-width: 1.8;
+}
+.jjg-plan-ring.is-followed {
+  stroke-dasharray: 2.4 2.4;
+  stroke-width: 1.5;
+}
+.jjg-node.is-source {
+  opacity: 0.5;
+}
+.jjg-node.is-target .jjg-halo {
+  stroke: var(--jjg-accent);
+  stroke-width: 1.5;
+}
+
+/* The pointer's label while a change is dragged. */
+.jjg-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 50;
+  pointer-events: none;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 11.5px var(--jjg-mono-font);
+  color: var(--jjg-bg);
+  background: var(--jjg-accent);
+  border-radius: 6px;
+  padding: 2px 8px;
+  box-shadow: var(--v2-elevation-floating, 0 4px 12px rgb(0 0 0 / 0.2));
+}
+
+/* ---------------------------------------------------------------- an opened row */
+
+.jjg-detail {
+  padding: 12px 14px;
+}
+.jjg-detail-title {
+  margin: 0 0 6px;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.jjg-detail-text {
+  margin: 10px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.5 var(--jjg-mono-font);
+  color: var(--jjg-text);
+}
+.jjg-change-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.jjg-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+.jjg-facts dt {
+  color: var(--jjg-muted);
+}
+.jjg-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.jjg-facts code {
+  font: 11.5px var(--jjg-mono-font);
+}
+.jjg-facts-was {
+  color: var(--jjg-plan-text);
+  font: 11.5px var(--jjg-mono-font);
+}
+.jjg-facts-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.jjg-link {
+  font: inherit;
+  color: var(--jjg-accent);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.jjg-link:hover {
+  text-decoration: underline;
+}
+.jjg-paths {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--jjg-layer);
+  font: 11.5px/1.6 var(--jjg-mono-font);
+  color: var(--jjg-muted);
+}
+.jjg-change-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+/* ---------------------------------------------------------------- the mode line */
+
+.jjg-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 6px 12px 8px;
+  border-top: 1px solid var(--jjg-line);
+  font-size: 12px;
+}
+.jjg-mode {
+  font: 700 10.5px var(--jjg-mono-font);
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--jjg-bg);
+  background: var(--jjg-text);
+}
+.jjg-mode-detail {
+  background: var(--jjg-muted);
+}
+.jjg-mode-pick {
+  background: var(--jjg-accent);
+}
+.jjg-mode-history {
+  background: var(--jjg-busy);
+}
+.jjg-mode-prompt {
+  color: var(--jjg-muted);
+  background: var(--jjg-layer-2);
+}
+.jjg-hint {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.jjg-hint-label {
+  color: var(--jjg-muted);
+}
+.jjg-hint-off {
+  opacity: 0.45;
 }
 .jjg-tone-ok {
   color: var(--jjg-ok);
@@ -102,37 +835,418 @@
   color: var(--jjg-busy);
 }
 .jjg-tone-idle {
-  color: var(--jjg-muted);
+  color: var(--jjg-faint);
 }
-.jjg-hints {
+
+/* ---------------------------------------------------------------- dialogs */
+
+.jjg-dialog {
+  display: grid;
+  gap: 8px;
+}
+.jjg-field {
+  width: 100%;
+  box-sizing: border-box;
+  font: 13px var(--jjg-mono-font);
+  color: var(--v2-text-text-base, inherit);
+  background: var(--v2-background-bg-layer-01, transparent);
+  border: 1px solid var(--v2-border-border-base, rgb(0 0 0 / 0.15));
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.jjg-field:focus-visible {
+  outline: 2px solid var(--v2-border-border-focus, #3b5cf6);
+  outline-offset: 1px;
+}
+.jjg-field-area {
+  min-height: 180px;
+  resize: vertical;
+  line-height: 1.5;
+}
+.jjg-dialog-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--v2-text-text-muted, inherit);
+}
+.jjg-dialog-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--v2-text-text-muted, inherit);
+}
+.jjg-dialog-note code,
+.jjg-dialog-command {
+  font: 11.5px var(--jjg-mono-font, ui-monospace, monospace);
+}
+.jjg-dialog-command {
+  display: block;
+  color: var(--v2-text-text-muted, inherit);
+  overflow-wrap: anywhere;
+}
+.jjg-files {
+  border: 0;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  max-height: 260px;
+  overflow: auto;
+}
+.jjg-file {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font: 12.5px var(--jjg-mono-font, ui-monospace, monospace);
+  padding: 2px 0;
+}
+.jjg-versions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.jjg-version {
+  position: relative;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 0 6px 2px;
+}
+/* The versions hang on one line, as the graph's changes do. */
+.jjg-version:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 50%;
+  bottom: -50%;
+  border-left: 1.6px solid var(--v2-border-border-base, rgb(0 0 0 / 0.15));
+}
+.jjg-version-dot {
+  position: relative;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 1.6px solid var(--v2-text-text-muted, #5c5c5c);
+  background: var(--v2-background-bg-base, #fff);
+}
+.jjg-version.is-current .jjg-version-dot {
+  border-color: var(--v2-state-fg-success, #198b43);
+  background: var(--v2-state-fg-success, #198b43);
+}
+.jjg-version-body {
+  flex: 1;
+  min-width: 0;
+}
+.jjg-version-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.jjg-version-head code {
+  font: 11.5px var(--jjg-mono-font, ui-monospace, monospace);
+  color: var(--v2-text-text-muted, inherit);
+}
+.jjg-version-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jjg-version-op {
+  font: 11px var(--jjg-mono-font, ui-monospace, monospace);
+  color: var(--v2-text-text-faint, #8a8a8a);
+}
+
+/* ---------------------------------------------------------------- high contrast */
+
+@media (forced-colors: active) {
+  .jjg-edge,
+  .jjg-edge.is-trunk,
+  .jjg-edge.is-stub {
+    stroke: CanvasText;
+  }
+  .jjg-edge.is-lit {
+    stroke: Highlight;
+  }
+  .jjg-mark,
+  .jjg-mark-immutable,
+  .jjg-mark-conflict,
+  .jjg-mark-divergent,
+  .jjg-mark-wc-dot {
+    fill: CanvasText;
+  }
+  .jjg-mark.is-empty,
+  .jjg-mark-wc-ring,
+  .jjg-halo {
+    fill: Canvas;
+    stroke: CanvasText;
+  }
+  .jjg-plan-ring {
+    stroke: Highlight;
+  }
+  .jjg-row.is-selected,
+  .jjg-item-on,
+  .jjg-row.is-target {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* ---------------------------------------------------------------- the CI view */
+
+/* One card per feature; the selected one is open and lists its jj objects. */
+.jjc-card {
+  padding: 8px 12px 9px;
+  border-bottom: 1px solid var(--jjg-line);
+  min-width: 0;
+  cursor: default;
+}
+.jjc-card:hover {
+  background: var(--jjg-band-hover);
+}
+.jjc-card.is-on,
+.jjc-card.is-on:hover {
+  background: var(--jjg-band-quiet);
+  box-shadow: inset 3px 0 0 var(--jjg-accent);
+}
+.jjg:not(:focus-within) .jjc-card.is-on {
+  box-shadow: inset 3px 0 0 var(--jjg-line-strong);
+}
+.jjc-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.jjc-card-glyph {
+  flex: none;
+  width: 1em;
+  text-align: center;
+}
+.jjc-card-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.jjc-card-name.is-bookmark {
+  font: 600 12px var(--jjg-mono-font);
+  color: var(--jjg-bookmark);
+}
+.jjc-card-title {
+  margin: 1px 0 0 calc(1em + 6px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--jjg-muted);
+  font-size: 12.5px;
+}
+.jjc-card.is-on .jjc-card-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--jjg-text);
+}
+.jjc-stage {
+  flex: none;
+  font: 600 10.5px var(--jjg-mono-font);
+  line-height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--jjg-muted);
+  background: var(--jjg-layer-2);
+}
+.jjc-stage.is-blocked {
+  color: var(--jjg-error);
+  background: color-mix(in oklab, var(--jjg-error) 12%, var(--jjg-bg));
+}
+.jjc-stage.is-bookmarked {
+  color: var(--jjg-bookmark);
+  background: var(--jjg-bookmark-bg);
+}
+.jjc-stage.is-pushed {
+  color: var(--jjg-ok);
+  background: color-mix(in oklab, var(--jjg-ok) 12%, var(--jjg-bg));
+}
+
+/* The pipeline: on a closed card one line of steps, on the open one a step per line with its reason. */
+.jjc-steps,
+.jjc-pipeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.jjc-steps {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  align-items: center;
-  padding: 6px 12px 8px;
-  border-top: 1px solid var(--jjg-border);
+  gap: 1px 10px;
+  margin: 4px 0 0 calc(1em + 6px);
+  font-size: 11.5px;
+  color: var(--jjg-faint);
 }
-.jjg-mode {
-  font-weight: 700;
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  padding: 1px 6px;
-  border-radius: 3px;
-  color: var(--jjg-bg);
-  background: var(--jjg-text);
-}
-.jjg-mode-detail {
-  background: var(--jjg-busy);
-}
-.jjg-mode-prompt {
-  color: var(--jjg-muted);
-  background: var(--jjg-raised);
-}
-.jjg-hint {
+.jjc-step {
   display: inline-flex;
-  gap: 4px;
-  align-items: center;
+  gap: 3px;
+  align-items: baseline;
+  white-space: nowrap;
 }
-.jjg-hint-off {
-  opacity: 0.45;
+.jjc-step.is-done {
+  color: var(--jjg-muted);
+}
+.jjc-step-mark {
+  flex: none;
+  width: 1em;
+  text-align: center;
+  font-family: var(--jjg-mono-font);
+}
+.is-done > .jjc-step-mark {
+  color: var(--jjg-ok);
+}
+.is-failed > .jjc-step-mark,
+.jjc-step.is-failed {
+  color: var(--jjg-error);
+}
+.jjc-objects {
+  margin: 8px 0 0 calc(1em + 6px);
+  min-width: 0;
+}
+.jjc-pipeline {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 2px 8px;
+  align-items: baseline;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--jjg-layer);
+  font-size: 12px;
+}
+.jjc-stepline {
+  display: contents;
+}
+.jjc-stepline-label {
+  font-weight: 500;
+  white-space: nowrap;
+}
+.jjc-stepline-detail {
+  min-width: 0;
+  color: var(--jjg-muted);
+  overflow-wrap: anywhere;
+}
+.jjc-stepline.is-failed .jjc-stepline-detail {
+  color: var(--jjg-error);
+}
+.jjc-stepline.is-todo .jjc-stepline-label,
+.jjc-stepline.is-unknown .jjc-stepline-label {
+  color: var(--jjg-muted);
+}
+
+/* The feature's objects, a kind at a time. */
+.jjc-group {
+  margin-top: 10px;
+}
+.jjc-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 3px;
+  font: 600 10.5px var(--jjg-mono-font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--jjg-faint);
+}
+.jjc-group-count {
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.jjc-object {
+  display: flex;
+  gap: 7px;
+  align-items: baseline;
+  padding: 2px 0;
+  min-width: 0;
+}
+.jjc-object-mark {
+  flex: none;
+  width: 1em;
+  text-align: center;
+  color: var(--jjg-node);
+}
+.jjc-object-mark.is-wc {
+  color: var(--jjg-wc);
+  font-weight: 700;
+}
+.jjc-object-mark.is-conflict {
+  color: var(--jjg-error);
+}
+.jjc-object-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.jjc-object-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.jjc-object-title {
+  color: var(--jjg-text);
+}
+button.jjc-object-title.is-untitled {
+  color: var(--jjg-muted);
+  font-style: italic;
+}
+.jjc-object-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 7px;
+  min-width: 0;
+  font: 11px var(--jjg-mono-font);
+  color: var(--jjg-muted);
+}
+.jjc-object-facts .jjg-age {
+  margin-left: 0;
+  padding-left: 0;
+}
+.jjc-object-facts .jjg-link {
+  font: inherit;
+}
+.jjc-diagnostic {
+  overflow-wrap: anywhere;
+}
+.jjc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 0;
+}
+.jjc-none {
+  margin: 0;
+  padding: 2px 0;
+  color: var(--jjg-muted);
+  font-size: 12px;
+}
+.jjc-objects .jjg-change-actions {
+  margin-top: 12px;
+}
+/* For a screen reader only: a step's state, which the mark shows. */
+.jjc-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (forced-colors: active) {
+  .jjc-card.is-on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }

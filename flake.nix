@@ -109,14 +109,14 @@
             npx tsc -p tsconfig.json
           '';
           postBuild = ''
-            (cd ../.opencode/plugins/jj-graph && HOME=$TMPDIR bun test model.test.ts machines.test.ts)
+            (cd ../.opencode/plugins/jj-graph && HOME=$TMPDIR bun test model.test.ts machines.test.ts dag.test.ts actions.test.ts tools.test.ts features.test.ts)
           '';
           installPhase = ''
             runHook preInstall
             mkdir -p $out
             cd ../.opencode/plugins/jj-graph
-            cp index.ts engine.ts model.ts rpc.ts tui.tsx layout.js gui-experimental.cjs $out/
-            cp actor.tsx source.machine.ts view.machine.ts package.json $out/
+            cp index.ts engine.ts model.ts features.ts rpc.ts tools.ts tui.tsx layout.js gui-experimental.cjs $out/
+            cp actor.tsx source.machine.ts view.machine.ts actions.ts package.json $out/
             ln -s ${opencode-plugin-modules}/node_modules $out/node_modules
             substituteInPlace $out/index.ts \
               --replace-fail 'const DEFAULT_COMMAND = "jj-graph"' \

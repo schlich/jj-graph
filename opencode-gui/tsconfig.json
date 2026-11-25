@@ -15,5 +15,20 @@
     "types": ["node"],
     "lib": ["ESNext", "DOM", "DOM.Iterable"]
   },
-  "include": ["env.d.ts", "plugin/gui.tsx", "plugin/source.machine.ts", "plugin/view.machine.ts", "plugin/actor.tsx"]
+  "include": [
+    "env.d.ts",
+    "plugin/gui.tsx",
+    "plugin/panel.tsx",
+    "plugin/ci.tsx",
+    "plugin/features.ts",
+    "plugin/graph.tsx",
+    "plugin/dialogs.tsx",
+    "plugin/source.machine.ts",
+    "plugin/view.machine.ts",
+    "plugin/actor.tsx",
+    "plugin/actions.ts",
+    "plugin/dag.ts",
+    "plugin/tools.ts",
+    "plugin/index.ts"
+  ]
 }

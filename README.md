@@ -156,29 +156,123 @@ to OpenCode's front ends:
   each step's output, jjr's diagnostics with their fixes, and the operation
   log. Its bottom line names the mode (`NORMAL`, `DETAIL`, or `PROMPT`
   while it is unfocused) and every key that works in it: `j`/`k` move,
-  `h`/`l` or `1`–`4` switch section, `⏎` shows details, `y` copies the
+  `h`/`l` or `1`–`5` switch section, `⏎` shows details, `y` copies the
   change id, step, fix or operation, `r` re-reads, `f` goes full screen,
   `esc` goes back or closes.
-- **Desktop app**: the same views in a *jj graph* tab of the session's side
-  region (`mod+shift+j`, `/jj-graph`, or the region's **+** menu), with the
-  same keys and the same mode line.
+- **Desktop app**: the same sections in a *jj graph* tab of the session's
+  side region (`mod+shift+j`, `/jj-graph`, or the region's **+** menu), with
+  the same keys and the same mode line, and a graph you can act on (below).
+  Its fifth section, *CI* (`5`), reads the repository as features and
+  shows each one's jj objects (further below); the TUI lists the same
+  features as rows.
 
 The views follow the repository live: after every jj-graph tool call, after
 any other tool (an edit, a shell), and whenever jj records an operation,
 the jj you run in a terminal included.
+
+#### The graph in the desktop app
+
+The desktop app draws the graph rather than typing it. Revisions come in
+`jj log`'s order, the working copy's branch first and each branch in one
+run, so lanes stay put and lines cross as little as the graph allows.
+Shape says what a revision is and colour says what state it is in, in the
+app's own theme, light or dark:
+
+| Mark | Is |
+| --- | --- |
+| Green ring around a dot | The working copy (`@`) |
+| Dot, hollow when empty | A change you can rewrite; its row has two lines, the title and then the change id (shortest prefix bold) with the commit, files and age |
+| Small diamond on a thick spine | Immutable history, one quiet line per commit |
+| Red disc with a cross | A conflicted change; it blocks nothing |
+| Two offset dots | A divergent change, with `??` after its id |
+| Orange ring, dashed when it only moved | What the dry run rewrote, made, or auto-rebased; the row shows its commit changing (`a3d2→55e5`) |
+
+Bookmarks are tags hung on their changes, a dotted trail is ancestry the
+revset leaves out, and the selected change's own edges light up.
+
+Every basic jj operation on a change is a key, an entry in the change's menu
+(its `⋯` button, a right-click, or `space` for a searchable list), or a drag
+of one change onto another. Each one is one more step of the dry-run plan,
+the same plan the agent's `dry_run` calls build, so either of you can undo,
+apply or discard the other's steps; nothing reaches the repository until
+**Apply**, which offers to undo itself.
+
+| Key | Does |
+| --- | --- |
+| `n`, `i`, `I` | New change on top, inserted after, or inserted before (`jj new`, `-A`, `-B`) |
+| `N`, `c` | New merge with another change, duplicate |
+| `e`, `d` | Edit (make it the working copy), describe |
+| `s`, `S` | Squash into its parent, or into a change you pick |
+| `p` | Split by files: the files you tick become a change of their own |
+| `m`, or drag | Move: then pick the destination, and how (`rebase -s`, `-r`, `-b`, insert after or before, squash into, add as a parent, duplicate onto) |
+| `a` | Abandon; *Discard its changes* (`jj restore --changes-in`) is in the menu |
+| `b` | Set a bookmark here; the menu also moves, renames and deletes the change's bookmarks, and stops a merge merging one of its parents |
+| `v`, `E` | The diff, and the change's evolution with a way back to any version |
+| `u`, `U`, `A`, `X` | Undo and redo plan steps, apply, discard (with a confirmation) |
+| `[`, `o`, `R` | Look at the graph an operation ago, or as the selected operation left it; preview restoring the repository there |
+| `:`, `/`, `@` | Dry-run any jj command, draw another revset, select the working copy |
+
+An operation that needs a second change (a move, a squash into another
+change, a merge, a bookmark move) switches the mode line to `PICK`: `j`/`k`
+or the pointer choose the destination, `⏎` or a click takes it, `esc`
+cancels. Looking back is `HISTORY`, where the past can be read and restored
+to, not changed. The hint line names only what the selected change allows.
+
+#### The CI section in the desktop app
+
+The *CI* section of the *jj graph* tab answers "how far is each piece of work from shipping?" from
+the graph alone. jj has no branch to be on, so a **feature** is read off the
+graph: a line of changes above immutable history that ends at a bookmark or
+at a head. A bookmark below a head is a layer of its own, as in a stack of
+topics, and so is a change two lines of work share. An empty, undescribed
+working copy on top of a feature belongs to it; one on immutable history is
+no feature yet.
+
+Each feature is a card with its pipeline, and the selected card opens to
+list the jj objects behind it:
+
+| Step | Done when | Read from |
+| --- | --- | --- |
+| described | Every change has a description | The changes |
+| conflict-free | No change is conflicted or divergent, no bookmark conflicted | The changes and bookmarks |
+| verified | The verify command passed every change (`✖` when one is red, `–` when it has not run) | `verify_stack`'s verdicts |
+| bookmarked | A bookmark is on the feature's tip | The bookmarks |
+| pushed | A remote has that bookmark on the same commit | The remote bookmarks |
+
+| Objects | Shows |
+| --- | --- |
+| Base | What it stands on: the immutable commit and its bookmarks, *behind trunk* when immutable history has moved past it, or the feature it is stacked on |
+| Changes | Each change, newest first, with its ids, state, verdict, files and age |
+| Bookmarks | Each bookmark and where every remote has it: on the same commit, on an earlier change, or nowhere it can see (never pushed, or moved since the last push); remote bookmarks with no local one are listed apart |
+| Workspaces, Tags | The workspaces checked out in it, and its tags |
+| jjr | The diagnostics about its changes |
+
+The feature's stage is its first unfinished step (`draft`, `ready`,
+`bookmarked`, `pushed`), or `blocked` when a step failed. The section
+only reads, with the panel's usual keys: `j`/`k` move between features, `⏎`
+opens the feature as text, and `y` copies a revset for its changes. A
+change's title, or *Show in the graph*, selects that change in the Graph
+section, where every operation is. It reads its own revset
+(`present(@) | ancestors(immutable_heads().., 2) | present(trunk())`)
+whatever the Graph section draws, and previews the dry-run plan while one
+is open. `features.ts` is the model; the section is one more of
+`view.machine.ts`'s.
 
 Both front ends run the same two [XState](https://stately.ai/docs/xstate)
 statecharts (XState 6, a beta). `source.machine.ts` reads a directory through
 the RPC: one read at a time, a change during a read means one more read after
 it, and jj-graph saying it cannot read the repository drops the read in
 flight. `view.machine.ts` holds the panel's focus, mode, section and
-selection; each mode state declares its name and keys in `meta`, so the mode
-line and the hint line list exactly the keys the machine would take, and the
+selection, and in the desktop app which operation may run on which change;
+each mode state declares its name and keys in `meta`, so the mode line and
+the hint line list exactly the keys the machine would take, and the
 selection follows a change rather than a row position. Paste either file into
 [Stately](https://stately.ai) to see and simulate its statechart. Outside a jj repository the plugin
 does nothing, so it is safe to install for every project. OpenCode loads it
-by itself in this checkout. Others reach the same state through the
-`jj-graph` RPC (`rpc.ts`): a `state` method and a `changed` event.
+by itself in this checkout. Others reach the same state and plan through the
+`jj-graph` RPC (`rpc.ts`): `state` (now, or `at` an earlier operation) and a
+`changed` event, `run` to add a step, `plan` to undo, redo, discard or apply,
+`restore` to undo an apply, and `show` and `evolog` to read a revision.
 
 Elsewhere, install it globally by linking the directory into
 `~/.config/opencode/plugins/jj-graph`, or list it in `opencode.json`. The

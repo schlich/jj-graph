@@ -17,9 +17,10 @@ import { existsSync, readFileSync, statSync, watch, type FSWatcher } from "node:
 import path from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
-import { Engine, EngineError, type McpTool } from "./engine"
+import { Engine, EngineError, type McpTool, type ToolResult } from "./engine"
 import { summarize, type State } from "./model"
 import { JjGraph } from "./rpc"
+import { planResult, prose, stepResult, versions } from "./tools"
 
 const NAMESPACE = "jj-graph"
 const DEFAULT_COMMAND = "jj-graph"
@@ -63,9 +64,41 @@ export default Plugin.define({
       }
     }
 
+    /**
+     * One of jj-graph's MCP tools, called for a person rather than the agent:
+     * the views' own buttons, so no permission is asked. Its text, or why
+     * jj-graph could not run it (`unavailable`) or turned it down (`refused`).
+     */
+    async function tool(name: string, args: Record<string, unknown>): Promise<Answer> {
+      let result: ToolResult
+      try {
+        result = await engine.call(name, args)
+      } catch (error) {
+        return { failed: "unavailable" as const, reason: message(error) }
+      }
+      const text = (result.content ?? [])
+        .flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
+        .join("\n")
+      if (result.isError) return { failed: "refused" as const, reason: text || `jj-graph ${name} failed` }
+      return { text }
+    }
+
+    const defined = (value: Record<string, unknown>) =>
+      Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined && v !== ""))
+
     const registration = await ctx.rpc.register(JjGraph, {
       state: async (input, context) => {
-        const revset = (input as { revset?: string } | undefined)?.revset
+        const { revset, at } = (input ?? {}) as { revset?: string; at?: string }
+        if (at) {
+          // The graph as an earlier operation left it: jj-graph's `graph` tool reads any operation.
+          const answer = await tool("graph", defined({ at, revset, format: "json" }))
+          if ("failed" in answer) return context.error("unavailable", answer.reason, { reason: answer.reason })
+          try {
+            return JSON.parse(answer.text) as Record<string, unknown>
+          } catch {
+            return context.error("unavailable", answer.text, { reason: answer.text })
+          }
+        }
         if (revset) {
           try {
             return await engine.state(revset)
@@ -83,6 +116,42 @@ export default Plugin.define({
       refresh: async () => {
         await refresh()
         return current ? { version: current.version } : { unavailable: unavailable ?? "unknown" }
+      },
+      run: async (input, context) => {
+        const { args, command, revset } = input as { args?: string[]; command?: string; revset?: string }
+        if (!args?.length && !command?.trim()) return context.error("refused", "No command to run.", { reason: "No command to run." })
+        const answer = await tool("dry_run", defined({ ...(args?.length ? { args } : { command }), revset }))
+        // The plan moved, or a refusal may still have read the repository: show every view the result.
+        await refresh()
+        if ("failed" in answer) return context.error(answer.failed, answer.reason, { reason: answer.reason })
+        return { ...stepResult(answer.text) }
+      },
+      plan: async (input, context) => {
+        const { action, count } = input as { action: "undo" | "redo" | "discard" | "apply"; count?: number }
+        const name = { undo: "plan_undo", redo: "plan_redo", discard: "plan_discard", apply: "apply_plan" }[action]
+        const answer = await tool(name, action === "undo" || action === "redo" ? defined({ count }) : {})
+        await refresh()
+        if ("failed" in answer) return context.error(answer.failed, answer.reason, { reason: answer.reason })
+        return { ...planResult(answer.text) }
+      },
+      restore: async (input, context) => {
+        const { op } = input as { op: string }
+        const answer = await tool("restore_operation", { op })
+        await refresh()
+        if ("failed" in answer) return context.error(answer.failed, answer.reason, { reason: answer.reason })
+        return { message: prose(answer.text).split("\n")[0] ?? "" }
+      },
+      show: async (input, context) => {
+        const { rev, mode, at } = input as { rev: string; mode?: "stat" | "diff"; at?: string }
+        const answer = await tool("show", defined({ rev, mode, at }))
+        if ("failed" in answer) return context.error(answer.failed, answer.reason, { reason: answer.reason })
+        return { text: answer.text }
+      },
+      evolog: async (input, context) => {
+        const { rev, at } = input as { rev: string; at?: string }
+        const answer = await tool("evolog", defined({ rev, at }))
+        if ("failed" in answer) return context.error(answer.failed, answer.reason, { reason: answer.reason })
+        return { versions: versions(answer.text) }
       },
     })
 
@@ -198,6 +267,9 @@ export default Plugin.define({
     }
   },
 })
+
+/** A tool's text, or why jj-graph could not run it (`unavailable`) or turned it down (`refused`). */
+type Answer = { readonly text: string } | { readonly failed: "unavailable" | "refused"; readonly reason: string }
 
 /** The nearest directory at or above `start` holding a `.jj` directory: a jj workspace root. */
 export function jjWorkspaceRoot(start: string): string | undefined {

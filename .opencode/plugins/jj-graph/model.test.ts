@@ -1,5 +1,18 @@
 import { describe, expect, test } from "bun:test"
-import { diagnosticRows, graphRows, lanes, planRows, summarize, summaryLines, type Node, type State } from "./model"
+import {
+  ago,
+  diagnosticRows,
+  graphRows,
+  lanes,
+  order,
+  planRows,
+  planStatus,
+  rowKey,
+  summarize,
+  summaryLines,
+  type Node,
+  type State,
+} from "./model"
 
 const id = (n: number) => String(n).repeat(40)
 const change = (c: string) => c.repeat(32)
@@ -136,5 +149,105 @@ describe("rows", () => {
     )
     expect(rows[0].tone).toBe("warn")
     expect(rows[0].copy).toBe("jj squash")
+  })
+})
+
+describe("order", () => {
+  const prefixes = (nodes: readonly Node[]) => nodes.map((n) => n.prefix)
+
+  test("keeps each branch together, first parents straight down", () => {
+    // Newest first interleaves two branches made in turns.
+    const nodes = [node(4, "p", [2]), node(3, "q", [1]), node(2, "r", [0]), node(1, "s", [0]), node(0, "t", [])]
+    expect(prefixes(order(nodes))).toEqual(["p", "r", "q", "s", "t"])
+  })
+
+  test("draws the working copy's branch first", () => {
+    const nodes = [node(3, "x", [1]), node(2, "w", [1], { wc: true }), node(1, "b", [])]
+    expect(prefixes(order(nodes))).toEqual(["w", "x", "b"])
+  })
+
+  test("puts the changes above the working copy first when it has any", () => {
+    // @ was edited back down its stack: its child heads the branch.
+    const nodes = [node(4, "o", [1]), node(3, "c", [2]), node(2, "w", [1], { wc: true }), node(1, "b", [])]
+    expect(prefixes(order(nodes))).toEqual(["c", "w", "o", "b"])
+  })
+
+  test("a merge walks its first parent's line before its second", () => {
+    const nodes = [node(5, "m", [3, 4]), node(4, "y", [1]), node(3, "x", [1]), node(1, "b", [])]
+    expect(prefixes(order(nodes))).toEqual(["m", "x", "y", "b"])
+  })
+
+  test("on any DAG: every revision once, each above its parents, the working copy's branch first", () => {
+    let seed = 7
+    const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31
+    for (let round = 0; round < 300; round++) {
+      const size = 1 + Math.floor(random() * 24)
+      // Newest first: a revision's parents come later in the list, or lie outside it.
+      const nodes: Node[] = []
+      for (let i = 0; i < size; i++) {
+        const parents: number[] = []
+        const count = random() < 0.15 ? 2 : random() < 0.9 ? 1 : 0
+        for (let p = 0; p < count && i < size - 1; p++) {
+          const parent = i + 1 + Math.floor(random() * (size - i - 1))
+          if (!parents.includes(parent)) parents.push(parent)
+        }
+        const edges: Node["edges"][number][] = parents.map((p) => ({ to: id(100 + p), parent: id(100 + p), indirect: false }))
+        if (random() < 0.1) edges.push({ to: null, parent: "f".repeat(40), indirect: true })
+        nodes.push({ ...node(100 + i, `k${i}`, []), edges, parents: edges.map((edge) => edge.parent) })
+      }
+      const wc = Math.floor(random() * size)
+      nodes[wc] = { ...nodes[wc], wc: true }
+
+      const out = order(nodes)
+      expect(out).toHaveLength(nodes.length)
+      expect(new Set(out.map((n) => n.id))).toEqual(new Set(nodes.map((n) => n.id)))
+      const at = new Map(out.map((n, i) => [n.id, i]))
+      for (const n of out)
+        for (const edge of n.edges) if (edge.to !== null) expect(at.get(edge.to)!).toBeGreaterThan(at.get(n.id)!)
+      // The first revision drawn is the working copy or one of the changes above it.
+      const above = new Set<string>([nodes[wc].id])
+      for (let grew = true; grew; ) {
+        grew = false
+        for (const n of nodes)
+          if (!above.has(n.id) && n.edges.some((e) => e.to !== null && above.has(e.to))) {
+            above.add(n.id)
+            grew = true
+          }
+      }
+      expect(above.has(out[0].id)).toBe(true)
+    }
+  })
+})
+
+describe("graph rows", () => {
+  test("a divergent change's rows stay apart", () => {
+    const a = node(2, "d", [1], { divergent: true })
+    const b = node(3, "d", [1], { divergent: true })
+    expect(rowKey(a)).not.toBe(rowKey(b))
+    expect(rowKey(node(4, "e", []))).toBe(change("e"))
+    const rows = graphRows(state([a, b, node(1, "o", [])]))
+    expect(new Set(rows.map((r) => r.key)).size).toBe(3)
+  })
+
+  test("what the plan did to a change: made it, rewrote it, or moved it along", () => {
+    const s = state(arms, {
+      touched: [change("m")],
+      baseline: { [change("m")]: id(7), [change("n")]: id(8), [change("o")]: id(1) },
+    })
+    expect(planStatus(s, arms[0])).toBe("edited")
+    expect(planStatus(s, arms[1])).toBe("followed")
+    expect(planStatus(s, arms[2])).toBeNull()
+    expect(planStatus(s, arms[3])).toBe("new")
+    expect(planStatus(state(arms), arms[0])).toBeNull()
+  })
+
+  test("ages read as a few characters", () => {
+    const now = Date.parse("2026-11-24T12:00:00Z")
+    expect(ago("2026-11-24T11:59:30Z", now)).toBe("now")
+    expect(ago("2026-11-24T11:45:00Z", now)).toBe("15m")
+    expect(ago("2026-11-24T09:00:00Z", now)).toBe("3h")
+    expect(ago("2026-11-20T12:00:00Z", now)).toBe("4d")
+    expect(ago("2026-07-24T12:00:00Z", now)).toBe("4mo")
+    expect(ago("not a time", now)).toBe("")
   })
 })

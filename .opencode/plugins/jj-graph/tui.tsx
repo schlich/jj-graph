@@ -17,6 +17,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, Show, type Accessor } from "solid-js"
 import { createActor, type ActorRefFrom, type SnapshotFrom } from "xstate"
 import { snapshotOf, useSnapshot } from "./actor"
+import * as F from "./features"
 import * as M from "./model"
 import { JjGraph } from "./rpc"
 import { changed, connect, published, type sourceMachine } from "./source.machine"
@@ -33,6 +34,7 @@ const EMPTY: Readonly<Record<SectionID, string>> = {
   plan: "no dry run is open",
   jjr: "no diagnostics",
   ops: "no operations",
+  ci: "no features: nothing above immutable history",
 }
 // Below this width the panel names only the current section.
 const NARROW = 44
@@ -264,12 +266,14 @@ function GraphView(props: {
 
   const sectionRows = createMemo<Record<SectionID, M.Row[]>>(() => {
     const value = state()
-    if (!value) return { graph: [], plan: [], jjr: [], ops: [] }
+    if (!value) return { graph: [], plan: [], jjr: [], ops: [], ci: [] }
     return {
       graph: M.graphRows(value),
       plan: M.planRows(value),
       jjr: M.diagnosticRows(value),
       ops: M.opRows(value),
+      // The features of the revisions drawn: the default revset draws all of the work in progress.
+      ci: F.featureRows(F.ciView(value)),
     }
   })
 
@@ -302,7 +306,7 @@ function GraphView(props: {
     on(sectionRows, (value) =>
       view.send({
         type: "ROWS",
-        rows: { graph: value.graph.map((r) => r.key), plan: value.plan.map((r) => r.key), jjr: value.jjr.map((r) => r.key), ops: value.ops.map((r) => r.key) },
+        rows: { graph: value.graph.map((r) => r.key), plan: value.plan.map((r) => r.key), jjr: value.jjr.map((r) => r.key), ops: value.ops.map((r) => r.key), ci: value.ci.map((r) => r.key) },
         wc: value.graph.find((row) => row.glyph === "@")?.key ?? null,
       }),
     ),
@@ -363,6 +367,7 @@ function GraphView(props: {
     if (!value || M.isUnavailable(value)) return undefined
     if (id === "plan") return value.plan.stale ? "warn" : value.plan.active ? "busy" : undefined
     if (id === "jjr") return value.diagnostics.errors ? "error" : value.diagnostics.warnings ? "warn" : undefined
+    if (id === "ci") return sectionRows().ci.some((row) => row.tone === "error") ? "error" : undefined
     if (id === "graph") return value.conflicted ? "error" : value.divergent ? "warn" : undefined
     return undefined
   }
