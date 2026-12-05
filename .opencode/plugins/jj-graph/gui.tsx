@@ -1,11 +1,14 @@
 // OpenCode desktop part of the jj-graph plugin: a "jj graph" tab in the
 // session's side region (panel.tsx), opened with `mod+shift+j`, `/jj-graph`,
 // or the region's + menu. Its CI section (ci.tsx) shows each feature's jj
-// objects. Built into gui-experimental.cjs by opencode-gui/ at the repository
+// objects. Beside it, a "Workflow" tab and a composer pill (workflow/gui.tsx)
+// show version control, GitHub CI, background jobs, luvus tasks and the NixOS
+// switch. Built into gui-experimental.cjs by opencode-gui/ at the repository
 // root.
 import { Command, MenuItem, Panel, Plugin, Style, type PanelTab } from "@opencode/plugin/gui"
 import css from "./gui.css?inline"
 import { GraphPanel } from "./panel"
+import { setupWorkflow } from "./workflow/gui"
 
 export default Plugin.define({
   setup(ctx) {
@@ -51,5 +54,7 @@ export default Plugin.define({
         },
       }
     })
+
+    return setupWorkflow(ctx)
   },
 })

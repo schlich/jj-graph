@@ -29,6 +29,9 @@
     "plugin/actions.ts",
     "plugin/dag.ts",
     "plugin/tools.ts",
-    "plugin/index.ts"
+    "plugin/index.ts",
+    "plugin/workflow/gui.tsx",
+    "plugin/workflow/server.ts",
+    "plugin/workflow/views.ts"
   ]
 }

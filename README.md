@@ -170,6 +170,26 @@ The views follow the repository live: after every jj-graph tool call, after
 any other tool (an edit, a shell), and whenever jj records an operation,
 the jj you run in a terminal included.
 
+#### The workflow views
+
+The plugin also carries the workflow views (`workflow/`, formerly the
+dotfiles' workflow-status plugin), which work in any directory, a Git
+repository or none included. Their sections are *VCS* (JJ or Git), *CI*
+(GitHub Actions, nixbot and commit statuses on the pushed commit, and its
+pull requests), *Jobs* (`job-log` and ci jobs on cross.stream, Claude Code's
+background tasks, OpenCode's shells), *Tasks* (luvus) and *Deploy* (the
+host's staged NixOS switch). In the TUI they have their own sidebar section,
+home-footer item and panel (`<leader>o`, `/workflow`); in the desktop app, a
+*Workflow* tab in the side region (`/workflow`, or the **+** menu) and a
+composer pill. A red CI run raises a toast and, unfocused, a notification.
+
+The CI section lists the commit the checks are for and its pull requests,
+then the checks under one heading per reporter (nixbot's gate, GitHub
+Actions, commit statuses), each heading counting its checks by state and
+the group with the worst check first. Failed, running and warning checks get
+a row each; a group's passed and skipped checks fold into one row, whose
+details list them.
+
 #### The graph in the desktop app
 
 The desktop app draws the graph rather than typing it. Revisions come in
@@ -268,7 +288,7 @@ each mode state declares its name and keys in `meta`, so the mode line and
 the hint line list exactly the keys the machine would take, and the
 selection follows a change rather than a row position. Paste either file into
 [Stately](https://stately.ai) to see and simulate its statechart. Outside a jj repository the plugin
-does nothing, so it is safe to install for every project. OpenCode loads it
+shows only the workflow views, so it is safe to install for every project. OpenCode loads it
 by itself in this checkout. Others reach the same state and plan through the
 `jj-graph` RPC (`rpc.ts`): `state` (now, or `at` an earlier operation) and a
 `changed` event, `run` to add a step, `plan` to undo, redo, discard or apply,
@@ -284,6 +304,11 @@ in, so it needs nothing on PATH:
 ```sh
 nix build github:schlich/jj-graph#opencode-plugin -o ~/.config/opencode/plugins/jj-graph
 ```
+
+The workflow views run `git`, `jj`, `gh`, `xs`, `luvus`, `xdg-open` and
+`wl-copy` from PATH. `opencode-plugin.withWorkflowTools { git = "/nix/store/…/bin/git"; … }`
+names any of them by path instead, and `switchRepository = "owner/repo"`
+links the Deploy section's generations to their commits.
 
 Used from a checkout instead, install the plugin's one runtime dependency
 with `npm ci` in `.opencode/plugins/jj-graph/` (only XState belongs there:

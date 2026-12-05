@@ -11,6 +11,9 @@
 // Wherever the panel takes keys, its bottom line names the mode (NORMAL,
 // DETAIL, or PROMPT while the panel is unfocused) and lists every key that
 // works in it, both read from the view machine's current state.
+//
+// It also sets up the workflow views (workflow/tui.tsx): their own sidebar
+// section, footer item and panel (`<leader>o`, `/workflow`).
 import { Plugin } from "@opencode/plugin/tui"
 import type { PanelInput, Route } from "@opencode/plugin/tui/context"
 import { useTerminalDimensions } from "@opentui/solid"
@@ -22,6 +25,7 @@ import * as M from "./model"
 import { JjGraph } from "./rpc"
 import { changed, connect, published, type sourceMachine } from "./source.machine"
 import * as V from "./view.machine"
+import { setupWorkflow } from "./workflow/tui"
 
 type Context = Plugin.Context
 type Theme = Context["theme"]
@@ -621,6 +625,11 @@ export default Plugin.define({
     })
     context.ui.slot({ append: "app", render: () => <Commands context={context} toggle={() => toggle()} /> })
 
-    return () => hubs.dispose()
+    const stopWorkflow = setupWorkflow(context)
+
+    return () => {
+      stopWorkflow()
+      hubs.dispose()
+    }
   },
 })

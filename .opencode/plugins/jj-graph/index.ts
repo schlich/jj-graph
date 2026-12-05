@@ -10,7 +10,11 @@
 //   verifyCommand  passed to `jj-graph mcp --verify-command`, for verify_stack
 //   codemode       expose the tools through Code Mode (OpenCode's default: true)
 //
-// A directory outside a Jujutsu repository gets nothing. When configuration
+// It also serves the workflow views (workflow/server.ts): version control, CI,
+// background jobs, luvus tasks and the NixOS switch, through the
+// `workflow-status` RPC, in every location.
+//
+// A directory outside a Jujutsu repository gets only those. When configuration
 // already has an `mcp.servers.jj-graph` entry, that server keeps the tools and
 // the views show the repository without the agent's plan.
 import { existsSync, readFileSync, statSync, watch, type FSWatcher } from "node:fs"
@@ -21,6 +25,7 @@ import { Engine, EngineError, type McpTool, type ToolResult } from "./engine"
 import { summarize, type State } from "./model"
 import { JjGraph } from "./rpc"
 import { planResult, prose, stepResult, versions } from "./tools"
+import { setupWorkflow } from "./workflow/server"
 
 const NAMESPACE = "jj-graph"
 const DEFAULT_COMMAND = "jj-graph"
@@ -30,9 +35,13 @@ const SETTLE_MS = 250
 export default Plugin.define({
   id: "jj-graph",
   async setup(ctx) {
+    // The workflow views (workflow/) serve every location, in a jj repository
+    // or not. Where another plugin already serves their RPC, such as the
+    // standalone workflow-status plugin this one replaces, the graph still runs.
+    const stopWorkflow = await setupWorkflow(ctx).catch(() => () => {})
     const directory = ctx.location.directory
     const root = jjWorkspaceRoot(directory)
-    if (!root) return
+    if (!root) return stopWorkflow
 
     const options = ctx.options as Record<string, unknown>
     const command = stringOption(options, "command") ?? DEFAULT_COMMAND
@@ -260,6 +269,7 @@ export default Plugin.define({
     void refresh()
 
     return () => {
+      stopWorkflow()
       disposed = true
       clearTimeout(timer)
       watcher?.close()

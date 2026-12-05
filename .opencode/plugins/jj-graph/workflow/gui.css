@@ -1,0 +1,223 @@
+/* The workflow panel in the desktop app, in the app's own colours where it publishes them. */
+.wfs {
+  --wfs-text: var(--v2-text-text-base, #161616);
+  --wfs-muted: var(--v2-text-text-muted, #5c5c5c);
+  --wfs-faint: var(--v2-text-text-faint, #8a8a8a);
+  --wfs-bg: var(--v2-background-bg-base, #ffffff);
+  --wfs-layer: var(--v2-background-bg-layer-01, #fafafa);
+  --wfs-line: var(--v2-border-border-muted, rgb(0 0 0 / 0.08));
+  --wfs-line-strong: var(--v2-border-border-base, rgb(0 0 0 / 0.12));
+  --wfs-accent: var(--v2-text-text-accent, #3b5cf6);
+  --wfs-focus: var(--v2-border-border-focus, var(--wfs-accent));
+  --wfs-tone-ok: var(--v2-state-fg-success, #198b43);
+  --wfs-tone-warn: var(--v2-state-fg-warning, #a87f1c);
+  --wfs-tone-error: var(--v2-state-fg-danger, #b82d35);
+  --wfs-tone-busy: var(--v2-state-fg-info, #3250df);
+  --wfs-tone-idle: var(--wfs-faint);
+  --wfs-hover: color-mix(in oklab, var(--wfs-text) 5%, transparent);
+
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--wfs-text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.wfs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 6px;
+}
+
+.wfs-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.wfs-title .wfs-muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wfs-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wfs-muted {
+  color: var(--wfs-muted);
+}
+
+.wfs-small {
+  font-size: 12px;
+}
+
+.wfs-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 0 8px 6px;
+  border-bottom: 1px solid var(--wfs-line);
+}
+
+.wfs-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--wfs-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.wfs-tab:hover {
+  background: var(--wfs-hover);
+  color: var(--wfs-text);
+}
+
+.wfs-tab[aria-selected="true"] {
+  background: var(--wfs-layer);
+  color: var(--wfs-text);
+  box-shadow: inset 0 0 0 1px var(--wfs-line-strong);
+}
+
+.wfs-tab:focus-visible,
+.wfs-summary:focus-visible {
+  outline: 2px solid var(--wfs-focus);
+  outline-offset: -2px;
+}
+
+.wfs-rows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px 4px 12px;
+  list-style: none;
+}
+
+.wfs-row {
+  border-radius: 6px;
+}
+
+/* A group's heading, such as "GitHub Actions · 1 failed · 4 passed". */
+.wfs-group {
+  padding: 10px 8px 3px;
+  color: var(--wfs-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wfs-group:first-child {
+  padding-top: 4px;
+}
+
+.wfs-row[data-open="true"] {
+  background: var(--wfs-layer);
+}
+
+.wfs-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.wfs-summary {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.wfs-summary:hover {
+  background: var(--wfs-hover);
+}
+
+.wfs-glyph {
+  flex-shrink: 0;
+  width: 1ch;
+  font-family: var(--wfs-mono, ui-monospace, monospace);
+  text-align: center;
+}
+
+.wfs-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfs-detail {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--wfs-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfs-body {
+  padding: 0 10px 8px 27px;
+}
+
+.wfs-body p {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.wfs-text {
+  font-family: var(--wfs-mono, ui-monospace, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.wfs-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.wfs-ok {
+  color: var(--wfs-tone-ok);
+}
+
+.wfs-warn {
+  color: var(--wfs-tone-warn);
+}
+
+.wfs-error {
+  color: var(--wfs-tone-error);
+}
+
+.wfs-busy {
+  color: var(--wfs-tone-busy);
+}
+
+.wfs-idle {
+  color: var(--wfs-tone-idle);
+}
