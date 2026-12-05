@@ -28,6 +28,7 @@ import {
   type WorkflowClient,
 } from "./client";
 import * as M from "./model";
+import { perform, type Dialogs } from "./perform";
 import { WorkflowStatus } from "./rpc";
 import {
   buildViews,
@@ -117,6 +118,73 @@ async function copyText(renderer: unknown, value: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** The TUI's dialogs and toasts for carrying out an action (perform.ts). */
+function tuiDialogs(context: Context): Dialogs {
+  const toast = context.ui.toast;
+  return {
+    prompt: (input, action) =>
+      context.ui.dialog.prompt({
+        title: input.title,
+        description: `${action.title.replace(/…$/, "")} · ${action.command}${input.optional ? " · empty leaves it out" : ""}`,
+        placeholder: input.placeholder,
+        value: input.initial,
+      }),
+    choose: (input, choices) =>
+      context.ui.dialog.select<string>({
+        title: input.title,
+        options: choices.map((choice) => ({
+          title: choice.title,
+          value: choice.value,
+        })),
+      }),
+    confirm: async (action) =>
+      (await context.ui.dialog.confirm({
+        title: `${action.title.replace(/…$/, "")}?`,
+        message: `${action.confirm}\n\n${action.command}`,
+        label: { confirm: action.label },
+      })) === true,
+    started: (action, log) =>
+      toast.show({
+        variant: "info",
+        title: `Started: ${action.title.replace(/…$/, "")}`,
+        message: log ? `Output: ${log}` : action.command,
+        duration: 4_000,
+      }),
+    show: (action, output) => {
+      const theme = context.theme;
+      const lines = output.split("\n");
+      context.ui.dialog.show(() => (
+        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingBottom={1}>
+          <text fg={theme.text.base} wrapMode="none" truncate>
+            <b>{action.title}</b>
+            <span style={{ fg: theme.text.muted }}>{`  ${action.command}`}</span>
+          </text>
+          <scrollbox height={Math.min(Math.max(lines.length, 3), 30)}>
+            <For each={lines}>
+              {(line) => (
+                <text fg={theme.text.base} wrapMode="word">
+                  {line || " "}
+                </text>
+              )}
+            </For>
+          </scrollbox>
+          <text fg={theme.text.muted} wrapMode="none">
+            <span style={{ fg: theme.text.base }}>esc</span> close   scroll with the mouse wheel
+          </text>
+        </box>
+      ));
+      context.ui.dialog.set({ size: "xlarge" });
+    },
+    failed: (action, reason) =>
+      toast.show({
+        variant: "error",
+        title: `Did not ${action.label}`,
+        message: reason,
+        duration: 8_000,
+      }),
+  };
 }
 
 function useClock(interval: number) {
@@ -421,6 +489,46 @@ function WorkflowView(props: {
     (detail as { scrollBy?: (rows: number) => void } | undefined)?.scrollBy?.(
       delta,
     );
+  const actions = () => selected()?.actions ?? [];
+  const sectionActions = () => views()[section()].actions ?? [];
+  const dialogs = tuiDialogs(props.context);
+  const chooseAction = async (
+    title: string,
+    list: readonly M.RowAction[],
+  ) => {
+    if (list.length === 0) return;
+    const picked = await props.context.ui.dialog.select<M.RowAction>({
+      title,
+      placeholder: "Action",
+      options: list.map((action) => ({
+        title: action.title,
+        value: action,
+        description: action.command,
+        category: action.danger ? "Destructive" : "Actions",
+      })),
+    });
+    if (picked) await perform(picked, watch(), dialogs);
+  };
+  const actionKey: Key = {
+    bind: "a",
+    title: "Act on this row",
+    hint: "a",
+    label: "actions",
+    enabled: () => actions().length > 0,
+    run: () => void chooseAction(selected()?.label ?? "", actions()),
+  };
+  const sectionKey: Key = {
+    bind: "shift+a",
+    title: "Act on the whole section, such as luvus's board",
+    hint: "A",
+    label: "board",
+    enabled: () => sectionActions().length > 0,
+    run: () =>
+      void chooseAction(
+        section() === "tasks" ? "luvus board" : TITLES[section()],
+        sectionActions(),
+      ),
+  };
 
   const normal: readonly Key[] = [
     {
@@ -461,6 +569,8 @@ function WorkflowView(props: {
       enabled: () => selected() !== undefined,
       run: () => setMode("detail"),
     },
+    actionKey,
+    sectionKey,
     {
       bind: "o",
       title: "Open in a browser",
@@ -514,6 +624,7 @@ function WorkflowView(props: {
       run: () => scrollDetail(1),
     },
     { bind: "k,up", title: "Scroll up", run: () => scrollDetail(-1) },
+    actionKey,
     {
       bind: "o",
       title: "Open in a browser",
@@ -702,6 +813,32 @@ function WorkflowView(props: {
                 </text>
               )}
             </For>
+            <Show when={actions().length > 0}>
+              <text fg={theme().text.muted} wrapMode="word">
+                {" "}
+              </text>
+              <text fg={theme().text.muted} wrapMode="word">
+                <b>Actions</b> (a)
+              </text>
+              <For each={actions()}>
+                {(action) => (
+                  <text fg={theme().text.base} wrapMode="word">
+                    <span
+                      style={{
+                        fg: action.danger
+                          ? theme().text.feedback.error.base
+                          : theme().text.base,
+                      }}
+                    >
+                      {action.label}
+                    </span>
+                    <span style={{ fg: theme().text.muted }}>
+                      {`  ${action.command}`}
+                    </span>
+                  </text>
+                )}
+              </For>
+            </Show>
           </scrollbox>
         }
       >

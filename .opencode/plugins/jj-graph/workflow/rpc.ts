@@ -83,6 +83,38 @@ export const WorkflowStatus = Rpc.define({
       },
       output: { type: "object", additionalProperties: false },
     },
+    /**
+     * Act on a luvus object a row shows, or on the board itself (`project`):
+     * one of `ACTIONS` in luvus.ts, with the answers to its inputs as
+     * `values`. Most run in the background: the answer is `{ log }`, the file
+     * its output goes to, and a notice reports how it ended. One that shows
+     * its output answers `{ output }`. `refused` when it does not apply, an
+     * answer will not do, or something already runs on the object.
+     */
+    act: {
+      input: {
+        type: "object",
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["project", "task", "worktree", "lease", "agent"],
+          },
+          id: string,
+          action: string,
+          values: { type: "object", additionalProperties: string },
+        },
+        required: ["kind", "id", "action"],
+        additionalProperties: false,
+      },
+      output: { type: "object" },
+      errors: {
+        refused: {
+          type: "object",
+          properties: { reason: string },
+          required: ["reason"],
+        },
+      },
+    },
   },
   events: {
     /** The location's state moved past `version`: ask `state` for it. */

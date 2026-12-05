@@ -190,6 +190,33 @@ the group with the worst check first. Failed, running and warning checks get
 a row each; a group's passed and skipped checks fold into one row, whose
 details list them.
 
+The Tasks section is the repository's luvus board: its open tasks (with the
+agent working on each), then its worktrees, its tasks' path leases, and the
+agents working in it. Each row can be acted on: `a` in the TUI panel opens
+its action menu, and an expanded row in the desktop app has a button for
+each. `A` in the TUI, or the toolbar under the desktop app's tabs, acts on
+the board itself.
+
+| Object | Actions |
+| --- | --- |
+| Board | new task (title, prompt, paths, dependencies, gate), start the next ready task (agent, mode), new worktree, open Mission Control |
+| Task | **deliver** (`luvus-ship --task ID` in its worktree: gate, then merge into `luvus/integration`), **deliver to main** (adds `--deliver`), done, merge, start (agent, mode, branch), add a note, change its prompt, lease paths, open its worktree in luvus, retry, release, delete |
+| Worktree | open it in luvus, remove, force remove |
+| Lease | release |
+| Agent | prompt it, read its recent output, interrupt it (Esc) |
+
+Each action is offered only where it applies: delivery only where
+`luvus-ship` is installed and the task has a worktree, the others only in
+the statuses luvus accepts them in, and never removal of the main checkout
+or luvus's own `__integration` worktree. An action that needs answers asks
+for each in turn, and delivering to main, deleting and removing ask for
+confirmation. The server checks the request against the board as it is now
+before it runs anything, and passes each answer as its own argument, never
+through a shell. Reading an agent's output shows it at once; any other
+action runs in the background, one per object, with its output under
+`~/.local/state/jj-graph/task-actions/`; the row shows it running, and a
+toast says how it ended.
+
 #### The graph in the desktop app
 
 The desktop app draws the graph rather than typing it. Revisions come in
@@ -305,8 +332,8 @@ in, so it needs nothing on PATH:
 nix build github:schlich/jj-graph#opencode-plugin -o ~/.config/opencode/plugins/jj-graph
 ```
 
-The workflow views run `git`, `jj`, `gh`, `xs`, `luvus`, `xdg-open` and
-`wl-copy` from PATH. `opencode-plugin.withWorkflowTools { git = "/nix/store/…/bin/git"; … }`
+The workflow views run `git`, `jj`, `gh`, `xs`, `luvus`, `luvus-ship`,
+`xdg-open` and `wl-copy` from PATH. `opencode-plugin.withWorkflowTools { git = "/nix/store/…/bin/git"; … }`
 names any of them by path instead, and `switchRepository = "owner/repo"`
 links the Deploy section's generations to their commits.
 

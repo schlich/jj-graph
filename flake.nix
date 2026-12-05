@@ -70,7 +70,7 @@
         # ~/.config/opencode/plugins/jj-graph, or list its path under
         # `plugins` in opencode.json (the desktop app reads only the global one).
         #
-        # The workflow views (workflow/) run git, jj, gh, xs, luvus, xdg-open
+        # The workflow views (workflow/) run git, jj, gh, xs, luvus, luvus-ship, xdg-open
         # and wl-copy by their bare names, from PATH. To run the same ones the
         # shell does whatever PATH OpenCode inherits, name them by store path:
         #   opencode-plugin.withWorkflowTools {
@@ -91,6 +91,7 @@
             gh = "gh";
             xs = "xs";
             luvus = "luvus";
+            luvusShip = "luvus-ship";
             xdgOpen = "xdg-open";
             wlCopy = "wl-copy";
           };
@@ -140,7 +141,7 @@
             npx tsc -p tsconfig.json
           '';
           postBuild = ''
-            (cd ../.opencode/plugins/jj-graph && HOME=$TMPDIR bun test model.test.ts machines.test.ts dag.test.ts actions.test.ts tools.test.ts features.test.ts workflow/model.test.ts workflow/views.test.ts)
+            (cd ../.opencode/plugins/jj-graph && HOME=$TMPDIR bun test model.test.ts machines.test.ts dag.test.ts actions.test.ts tools.test.ts features.test.ts workflow/model.test.ts workflow/luvus.test.ts workflow/views.test.ts)
           '';
           installPhase = ''
             runHook preInstall

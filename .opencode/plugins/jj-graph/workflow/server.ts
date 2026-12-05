@@ -15,6 +15,7 @@ import {
   type Lease,
   type RepoHub,
 } from "./collect";
+import type { ObjectKind } from "./core";
 import { WorkflowStatus, type SectionID, type Snapshot } from "./rpc";
 
 // Front ends ask at least every 20 seconds while they show the state.
@@ -70,6 +71,20 @@ export async function setupWorkflow(ctx: Ctx): Promise<() => void> {
           current.host.hub.refresh(section);
         else current.repo.hub.refresh(section);
         return {};
+      },
+      act: async (input, context) => {
+        const { kind, id, action, values } = input as {
+          kind: ObjectKind;
+          id: string;
+          action: string;
+          values?: Record<string, string>;
+        };
+        try {
+          return await attach().repo.hub.act({ kind, id }, action, values ?? {});
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return context.error("refused", reason, { reason });
+        }
       },
     });
 

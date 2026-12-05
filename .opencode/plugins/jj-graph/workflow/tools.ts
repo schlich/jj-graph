@@ -7,6 +7,8 @@ export default {
   gh: "gh",
   xs: "xs",
   luvus: "luvus",
+  /** Delivers a luvus task in one step; the Tasks actions offer it only when it is installed. */
+  luvusShip: "luvus-ship",
   xdgOpen: "xdg-open",
   wlCopy: "wl-copy",
 };

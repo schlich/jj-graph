@@ -1,100 +1,22 @@
 // Parsing and summaries for the workflow-status plugin. Nothing here spawns a
 // process, reads a file, or imports OpenCode, so model.test.ts runs it under
-// plain `bun test`.
+// plain `bun test`. The shared types and helpers are in core.ts, and luvus's
+// objects and actions in luvus.ts; both are re-exported here.
+import {
+  basename,
+  duration,
+  number,
+  record,
+  text,
+  time,
+  worst,
+  type Row,
+  type Summary,
+  type Tone,
+} from "./core";
 
-export type Tone = "ok" | "warn" | "error" | "busy" | "idle";
-
-const severity: Readonly<Record<Tone, number>> = {
-  idle: 0,
-  ok: 1,
-  busy: 2,
-  warn: 3,
-  error: 4,
-};
-
-/** The tone that needs the most attention. */
-export function worst(tones: readonly Tone[]): Tone {
-  return tones.reduce<Tone>(
-    (result, tone) => (severity[tone] > severity[result] ? tone : result),
-    "idle",
-  );
-}
-
-export const glyph: Readonly<Record<Tone, string>> = {
-  ok: "✓",
-  warn: "!",
-  error: "✗",
-  busy: "●",
-  idle: "·",
-};
-
-/** One selectable line in a section of the workflow panel. */
-export interface Row {
-  readonly key: string;
-  readonly tone: Tone;
-  readonly label: string;
-  readonly detail?: string;
-  /** What `o` opens and `y` copies. */
-  readonly url?: string;
-  /** What `y` copies when the row has no URL. */
-  readonly copy?: string;
-  /** The body of the row's DETAIL view. */
-  readonly lines?: readonly string[];
-  /**
-   * The heading the row is listed under. A view draws it above the first row
-   * of a run of rows with the same group; it is not a row of its own, so the
-   * cursor never stops on it.
-   */
-  readonly group?: string;
-}
-
-/** A section's state in one line, for the sidebar and the home footer. */
-export interface Summary {
-  readonly tone: Tone;
-  readonly text: string;
-}
-
-// ---- Helpers ---------------------------------------------------------------
-
-export function basename(file: string): string {
-  const trimmed = file.replace(/\/+$/, "");
-  return trimmed.slice(trimmed.lastIndexOf("/") + 1) || trimmed;
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function number(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value)
-    ? value
-    : undefined;
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function time(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value !== "string") return undefined;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? undefined : parsed;
-}
-
-/** A short elapsed time: 12s, 4m 05s, 1h 02m, 3d 4h. */
-export function duration(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60)
-    return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
-  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
-}
+export * from "./core";
+export * from "./luvus";
 
 /** When a SCRU128 id, such as a cross.stream frame id, was minted: its top 48 bits, in ms. */
 export function scru128Time(id: string): number | undefined {
@@ -1181,177 +1103,7 @@ export function summarizeJobs(jobs: readonly Job[], now: number): Summary {
   };
 }
 
-// ---- luvus tasks -----------------------------------------------------------
-
-export interface Task {
-  readonly id: string;
-  readonly title: string;
-  readonly status: string;
-  readonly branch?: string;
-  readonly worktree?: string;
-  readonly gate?: string;
-  readonly notes: readonly string[];
-  /** The project the task belongs to: its checkout, or that checkout's `.git`. */
-  readonly root?: string;
-  readonly updated?: number;
-}
-
-/** `luvus task list --json`. */
-export function parseTasks(input: unknown): Task[] {
-  const tasks = record(record(input).result).tasks;
-  if (!Array.isArray(tasks)) return [];
-  return tasks.flatMap((item) => {
-    const task = record(item);
-    const id = text(task.id);
-    if (!id) return [];
-    const notes = Array.isArray(task.notes)
-      ? task.notes.filter((note): note is string => typeof note === "string")
-      : [];
-    return [
-      {
-        id,
-        title: text(task.title) ?? "",
-        status: text(task.status) ?? "unknown",
-        branch: text(task.branch),
-        worktree: text(task.worktree),
-        gate: text(task.gate),
-        notes,
-        root: text(record(task.project).root),
-        updated: number(task.updated),
-      },
-    ];
-  });
-}
-
-export function projectRoot(root: string): string {
-  return root.replace(/\/+$/, "").replace(/\/\.git$/, "");
-}
-
-export function projectTasks(tasks: readonly Task[], root: string): Task[] {
-  const wanted = projectRoot(root);
-  return tasks.filter(
-    (task) => task.root !== undefined && projectRoot(task.root) === wanted,
-  );
-}
-
-const finishedStatus = new Set(["done", "merged", "cancelled"]);
-const statusOrder: Readonly<Record<string, number>> = {
-  blocked: 0,
-  failed: 0,
-  review: 1,
-  running: 2,
-  claimed: 3,
-  queued: 4,
-};
-
-export function taskTone(status: string): Tone {
-  switch (status) {
-    case "blocked":
-    case "failed":
-      return "error";
-    case "review":
-      return "warn";
-    case "running":
-    case "claimed":
-      return "busy";
-    case "done":
-    case "merged":
-      return "ok";
-    default:
-      return "idle";
-  }
-}
-
-/**
- * The task this checkout works on: the one whose worktree it is, or whose
- * branch it has. A worktree made with `luvus worktree create luvus/ID` leaves
- * the task without a branch, so its `luvus/ID` branch names it too.
- */
-export function currentTask(
-  tasks: readonly Task[],
-  here: { readonly root?: string; readonly branch?: string },
-): Task | undefined {
-  return (
-    tasks.find(
-      (task) =>
-        here.root !== undefined &&
-        task.worktree !== undefined &&
-        projectRoot(task.worktree) === projectRoot(here.root),
-    ) ??
-    tasks.find(
-      (task) =>
-        here.branch !== undefined &&
-        (task.branch === here.branch || here.branch === `luvus/${task.id}`),
-    )
-  );
-}
-
-export interface TaskView {
-  readonly tasks: readonly Task[];
-  readonly current?: Task;
-}
-
-export function activeTasks(data: TaskView): Task[] {
-  return data.tasks
-    .filter(
-      (task) =>
-        !finishedStatus.has(task.status) && task.id !== data.current?.id,
-    )
-    .sort(
-      (a, b) =>
-        (statusOrder[a.status] ?? 5) - (statusOrder[b.status] ?? 5) ||
-        Number(a.id.replace(/\D/g, "")) - Number(b.id.replace(/\D/g, "")),
-    );
-}
-
-function taskRow(task: Task, here: boolean): Row {
-  return {
-    key: `task:${task.id}`,
-    tone: taskTone(task.status),
-    label: `${here ? "◆ " : ""}${task.id} ${task.title}`,
-    detail: [task.status, task.branch].filter(Boolean).join(" · "),
-    copy: task.worktree ?? task.id,
-    lines: [
-      `${task.id} ${task.title}`,
-      `status ${task.status}${here ? " · this checkout's task" : ""}`,
-      ...(task.branch ? [`branch ${task.branch}`] : []),
-      ...(task.worktree ? [`worktree ${task.worktree}`] : []),
-      ...(task.gate ? [`gate ${task.gate}`] : []),
-      ...task.notes,
-    ],
-  };
-}
-
-export function taskRows(data: TaskView): Row[] {
-  return [
-    ...(data.current ? [taskRow(data.current, true)] : []),
-    ...activeTasks(data).map((task) => taskRow(task, false)),
-  ];
-}
-
-export function summarizeTasks(data: TaskView): Summary {
-  const active = activeTasks(data);
-  const counts = new Map<string, number>();
-  for (const task of active)
-    counts.set(task.status, (counts.get(task.status) ?? 0) + 1);
-  const others = [...counts.entries()]
-    .sort(([a], [b]) => (statusOrder[a] ?? 5) - (statusOrder[b] ?? 5))
-    .map(([status, count]) => `${count} ${status}`);
-  const parts = [
-    data.current ? `${data.current.id} ${data.current.status}` : undefined,
-    ...others,
-  ].filter(Boolean);
-  return {
-    tone: worst([
-      ...(data.current ? [taskTone(data.current.status)] : []),
-      ...active.map((task) =>
-        taskTone(task.status) === "error" ? "error" : "idle",
-      ),
-    ]),
-    text: parts.length > 0 ? parts.join(" · ") : "no open tasks",
-  };
-}
-
+// ---- luvus: tasks, worktrees, leases, agents -- in luvus.ts -----------------
 // ---- Staged NixOS switch ---------------------------------------------------
 
 export interface Generation {

@@ -198,8 +198,16 @@
 
 .wfs-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-top: 6px;
+}
+
+/* The board's own actions, between the tabs and the rows. */
+.wfs-section-actions {
+  margin-top: 0;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--wfs-line);
 }
 
 .wfs-ok {

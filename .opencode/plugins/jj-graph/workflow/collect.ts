@@ -5,7 +5,15 @@
 // collectors when the first location watches it and stops them shortly after
 // the last one goes; it announces each change, and each notice, to every
 // location that watches it.
-import { watch } from "node:fs";
+import { spawn } from "node:child_process";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  watch,
+  writeSync,
+} from "node:fs";
 import { open, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -499,10 +507,144 @@ async function ciTarget(
   return { label: "no commits" };
 }
 
+// ---- Actions on luvus objects -----------------------------------------------
+
+/**
+ * The actions running on this host, by project and object. They outlive the
+ * hub that started them: a delivery runs for many minutes, longer than a view
+ * may watch, and in its own process group, so it also outlives OpenCode.
+ */
+const taskRuns = new Map<string, M.RunningAction>();
+const taskRunListeners = new Set<() => void>();
+const runKey = (project: string, key: string) => `${project}\0${key}`;
+
+function runningFor(project: string): Record<string, M.RunningAction> {
+  const prefix = runKey(project, "");
+  return Object.fromEntries(
+    [...taskRuns]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, run]) => [key.slice(prefix.length), run]),
+  );
+}
+
+function announceRuns() {
+  for (const listener of [...taskRunListeners])
+    try {
+      listener();
+    } catch {
+      // One hub's failure is not another's.
+    }
+}
+
+function installed(program: string): boolean {
+  if (path.isAbsolute(program)) return existsSync(program);
+  return (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .some((dir) => dir !== "" && existsSync(path.join(dir, program)));
+}
+
+/** Where an action's output goes: a new file under the state directory. */
+function actionLog(object: M.ObjectRef, action: string): string {
+  const state = process.env.XDG_STATE_HOME || path.join(homedir(), ".local", "state");
+  const dir = path.join(state, "jj-graph", "task-actions");
+  mkdirSync(dir, { recursive: true });
+  const at = new Date().toISOString().replace(/[:.]/g, "-");
+  const name = M.basename(object.id).replace(/[^\w.-]/g, "_") || object.kind;
+  return path.join(dir, `${object.kind}-${name}-${action}-${at}.log`);
+}
+
+/** What an action answers: its log while it runs in the background, or what it printed. */
+export type ActResult = { readonly log: string } | { readonly output: string };
+
+/**
+ * Run an action on one of a project's luvus objects. One that shows its output
+ * runs at once and answers it; any other starts in the background and answers
+ * its log, and a notice says how it ended.
+ */
+async function runAction(
+  project: string,
+  target: M.Target,
+  spec: M.ActionSpec,
+  values: Readonly<Record<string, string>>,
+  notify: Notify,
+): Promise<ActResult> {
+  const object = M.targetRef(target);
+  const key = runKey(project, M.objectKey(object));
+  if (taskRuns.has(key)) {
+    const run = taskRuns.get(key)!;
+    throw new Error(
+      `It is already ${M.actionSpec(run.kind, run.action)?.busy ?? run.action}.`,
+    );
+  }
+  const command = spec.command(target, values);
+  const program = tools[command.program];
+  if (!installed(program)) throw new Error(`${program} is not installed.`);
+  const line = M.commandLine(command);
+  if (spec.show) {
+    const result = await run(program, command.args, {
+      cwd: command.cwd,
+      timeout: 15_000,
+    });
+    if (result.code !== 0)
+      throw new Error(firstLine(result.stderr || result.stdout, `${line} failed`));
+    return { output: M.shownOutput(result.stdout) };
+  }
+  const log = actionLog(object, spec.id);
+  const out = openSync(log, "a");
+  let child: ReturnType<typeof spawn>;
+  try {
+    writeSync(out, `$ ${line}\n# in ${command.cwd ?? process.cwd()}\n`);
+    child = spawn(program, [...command.args], {
+      cwd: command.cwd,
+      env: { ...process.env, ...ENV },
+      stdio: ["ignore", out, out],
+      detached: true,
+    });
+  } finally {
+    closeSync(out);
+  }
+  taskRuns.set(key, { kind: object.kind, action: spec.id, since: Date.now(), log });
+  announceRuns();
+  const title = object.id
+    ? `${object.kind === "task" ? object.id : M.basename(object.id)} ${spec.label}`
+    : spec.label;
+  const finish = async (code: number | null, error?: string) => {
+    if (!taskRuns.has(key)) return;
+    taskRuns.delete(key);
+    announceRuns();
+    if (code === 0) {
+      notify({ variant: "success", title: `${title} finished`, message: line });
+      return;
+    }
+    // The last thing it said is usually why.
+    const tail = (await readTail(log, 4_096)) ?? "";
+    const last = tail
+      .split("\n")
+      .map((text) => text.trim())
+      .filter(Boolean)
+      .at(-1);
+    notify({
+      variant: "error",
+      title: `${title} failed`,
+      message: `${error ?? last ?? `exit ${code}`} · log ${log}`,
+    });
+  };
+  child.once("error", (error) => void finish(null, message(error)));
+  child.once("exit", (code) => void finish(code));
+  child.unref();
+  return { log };
+}
+
 export interface RepoHub {
   readonly state: () => RepoState;
   readonly on: (listener: Listener) => () => void;
   readonly refresh: (section?: "vcs" | "ci" | "tasks") => void;
+  /** Act on one of the repository's luvus objects. Throws, saying why, when it does not apply. */
+  readonly act: (
+    object: M.ObjectRef,
+    action: string,
+    values: Readonly<Record<string, string>>,
+  ) => Promise<ActResult>;
   readonly dispose: () => void;
 }
 
@@ -644,9 +786,18 @@ function createRepoHub(directory: string): RepoHub {
       setTasks({ loading: false });
       return 600_000;
     }
-    const result = await run(tools.luvus, ["task", "list", "--json"], {
-      timeout: 8_000,
-    });
+    // The board's other objects; each is optional, so a failure leaves it out.
+    const [result, worktrees, leases, agents] = await Promise.all([
+      run(tools.luvus, ["task", "list", "--json"], { timeout: 8_000 }),
+      run(tools.luvus, ["worktree", "list", "--json"], {
+        cwd: repository.project,
+        timeout: 8_000,
+      }),
+      run(tools.luvus, ["lease", "list", "--json"], { timeout: 8_000 }),
+      run(tools.luvus, ["agent", "list"], { timeout: 8_000 }),
+    ]);
+    const optional = <T>(answer: Result, parse: (input: unknown) => T) =>
+      answer.code === 0 ? parse(parseJson(answer.stdout)) : undefined;
     if (result.code === 127) {
       // luvus is not installed: no Tasks section.
       setTasks({ loading: false });
@@ -688,12 +839,67 @@ function createRepoHub(directory: string): RepoHub {
     statuses = new Map(list.map((task) => [task.id, task.status]));
     tasksLoaded = true;
     setTasks({
-      data: { tasks: list, current },
+      data: {
+        tasks: list,
+        current,
+        root: repository.project,
+        worktrees: optional(worktrees, M.parseWorktrees),
+        leases: optional(leases, M.parseLeases),
+        agents: optional(agents, (input) =>
+          M.projectAgents(M.parseAgents(input), repository.project),
+        ),
+        ship: installed(tools.luvusShip),
+        running: runningFor(repository.project),
+      },
       loading: false,
       updated: Date.now(),
     });
-    return 10_000;
+    // Watch a running action's task closely: it moves on the board as it goes.
+    return Object.keys(runningFor(repository.project)).length > 0
+      ? 3_000
+      : 10_000;
   });
+
+  // A task action started or ended, here or from another directory's view.
+  const onRuns = () => {
+    void ready.then((repository) => {
+      if (disposed) return;
+      setTasks((previous) =>
+        previous.data
+          ? {
+              ...previous,
+              data: { ...previous.data, running: runningFor(repository.project) },
+            }
+          : previous,
+      );
+      taskPoller.poke(0);
+    });
+  };
+  taskRunListeners.add(onRuns);
+
+  // The request names an object; act only on what the board holds now, and
+  // only as the board allows, whatever the view that asked last saw.
+  const act: RepoHub["act"] = async (object, action, values) => {
+    const repository = await ready;
+    const spec = M.actionSpec(object.kind, action);
+    if (!spec) throw new Error(`There is no ${object.kind} action ${action}.`);
+    const data = tasks().data;
+    const target = data && M.findTarget(data, object);
+    if (!target)
+      throw new Error(`${object.id || object.kind} is not on this repository's board.`);
+    if (!spec.available(target, { ship: data?.ship }))
+      throw new Error(
+        target.kind === "task"
+          ? `${spec.label} does not apply to ${target.task.id} while it is ${target.task.status}.`
+          : `${spec.label} does not apply to it now.`,
+      );
+    const cleaned = M.cleanValues(values);
+    const problem = M.checkValues(spec, cleaned);
+    if (problem) throw new Error(problem);
+    const result = await runAction(repository.project, target, spec, cleaned, notify);
+    if (!spec.show) taskPoller.poke(1_000);
+    return result;
+  };
 
   vcsPoller.poke(0);
   taskPoller.poke(0);
@@ -706,8 +912,10 @@ function createRepoHub(directory: string): RepoHub {
       if (section === undefined || section === "ci") ciPoller.poke(0);
       if (section === undefined || section === "tasks") taskPoller.poke(0);
     },
+    act,
     dispose() {
       disposed = true;
+      taskRunListeners.delete(onRuns);
       vcsPoller.stop();
       ciPoller.stop();
       taskPoller.stop();

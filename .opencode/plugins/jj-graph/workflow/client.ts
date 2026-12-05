@@ -25,7 +25,18 @@ export interface Watch {
   readonly extra: Accessor<readonly M.Job[]>;
   /** Asks the server to read a section, or every section, again now. */
   readonly refresh: (section?: SectionID) => void;
+  /**
+   * Acts with the answers to its inputs: resolves to its log when it runs in
+   * the background, or to what it printed when it shows its output, and
+   * rejects with why not.
+   */
+  readonly act: (
+    action: M.RowAction,
+    values?: Readonly<Record<string, string>>,
+  ) => Promise<ActResult>;
 }
+
+export type ActResult = { readonly log: string } | { readonly output: string };
 
 export interface WatchLease {
   readonly watch: Watch;
@@ -158,6 +169,27 @@ export function createWorkflowClient(options: ClientOptions): WorkflowClient {
             .rpc()
             .refresh(section === undefined ? {} : { section }, { location })
             .catch((failure: unknown) => setError(message(failure))),
+        act: async (action, values = {}) => {
+          try {
+            const answer = (await options.rpc().act(
+              {
+                kind: action.object.kind,
+                id: action.object.id,
+                action: action.action,
+                values: { ...values },
+              },
+              { location },
+            )) as { log?: string; output?: string };
+            fetch();
+            return answer.output !== undefined
+              ? { output: answer.output }
+              : { log: answer.log ?? "" };
+          } catch (failure) {
+            // A refusal carries its reason in data.
+            const data = (failure as { data?: { reason?: string } }).data;
+            throw new Error(data?.reason ?? message(failure));
+          }
+        },
       },
       stop: () => {
         stopped = true;

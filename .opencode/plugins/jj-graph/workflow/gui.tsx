@@ -35,6 +35,7 @@ import {
   type WorkflowClient,
 } from "./client";
 import * as M from "./model";
+import { perform, type Dialogs } from "./perform";
 import { WorkflowStatus, type Notice } from "./rpc";
 import {
   buildViews,
@@ -121,6 +122,56 @@ function announce(ctx: Ctx, notice: Notice) {
     });
 }
 
+/** The desktop app's dialogs and toasts for carrying out an action (perform.ts). */
+function guiDialogs(ctx: Ctx): Dialogs {
+  const plain = (title: string) => title.replace(/…$/, "");
+  return {
+    prompt: (input, action) =>
+      ctx.dialogs.prompt({
+        title: input.title,
+        description: `${plain(action.title)} · ${action.command}${input.optional ? " · empty leaves it out" : ""}`,
+        placeholder: input.placeholder,
+        value: input.initial,
+        submit: "Next",
+      }),
+    choose: (input, choices) =>
+      ctx.dialogs.select<string>({
+        title: input.title,
+        options: choices.map((choice) => ({
+          title: choice.title,
+          value: choice.value,
+        })),
+      }),
+    confirm: (action) =>
+      ctx.dialogs.confirm({
+        title: `${plain(action.title)}?`,
+        description: `${action.confirm} (${action.command})`,
+        confirm: action.label,
+        danger: action.danger,
+      }),
+    started: (action, log) =>
+      ctx.toast.show({
+        variant: "loading",
+        title: `Started: ${plain(action.title)}`,
+        description: log ? `Output: ${log}` : action.command,
+        duration: 4_000,
+      }),
+    show: (action, output) =>
+      void ctx.dialogs.alert({
+        title: plain(action.title),
+        // The tail is what matters for a terminal's output.
+        description: output.split("\n").slice(-60).join("\n"),
+      }),
+    failed: (action, reason) =>
+      ctx.toast.show({
+        variant: "error",
+        title: `Did not ${action.label}`,
+        description: reason,
+        duration: 8_000,
+      }),
+  };
+}
+
 function WorkflowPanel(props: {
   ctx: Ctx;
   client: WorkflowClient;
@@ -179,6 +230,9 @@ function WorkflowPanel(props: {
       duration: 2_500,
     });
   };
+  const dialogs = guiDialogs(ctx);
+  const act = (action: M.RowAction) => perform(action, watch(), dialogs);
+  const sectionActions = createMemo(() => all()[section()].actions ?? []);
 
   return (
     <div class="wfs" style={{ "--wfs-mono": ctx.appearance.font("mono") }}>
@@ -226,6 +280,23 @@ function WorkflowPanel(props: {
           )}
         </Index>
       </div>
+      <Show when={sectionActions().length > 0}>
+        <div class="wfs-actions wfs-section-actions">
+          <Index each={sectionActions()}>
+            {(action) => (
+              <ui.Tooltip value={action().command}>
+                <ui.Button
+                  size="small"
+                  variant="ghost"
+                  onClick={() => void act(action())}
+                >
+                  {action().label}
+                </ui.Button>
+              </ui.Tooltip>
+            )}
+          </Index>
+        </div>
+      </Show>
       <ul class="wfs-rows" role="tabpanel">
         <Index each={rows()}>
           {(row, index) => {
@@ -285,6 +356,19 @@ function WorkflowPanel(props: {
                       {(line) => <p class="wfs-text">{line()}</p>}
                     </Index>
                     <div class="wfs-actions">
+                      <Index each={row().actions ?? []}>
+                        {(action) => (
+                          <ui.Tooltip value={action().command}>
+                            <ui.Button
+                              size="small"
+                              variant={action().danger ? "danger" : "neutral"}
+                              onClick={() => void act(action())}
+                            >
+                              {action().label}
+                            </ui.Button>
+                          </ui.Tooltip>
+                        )}
+                      </Index>
                       <Show when={row().url}>
                         {(url) => (
                           <ui.Button

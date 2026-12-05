@@ -31,6 +31,8 @@ export interface View {
   /** Nothing to show here, such as Tasks without luvus or Deploy off NixOS. */
   readonly hidden: boolean;
   readonly updated?: number;
+  /** What can be done to the section's subject as a whole, such as adding a task to the board. */
+  readonly actions?: readonly M.RowAction[];
 }
 
 export type Views = Readonly<Record<SectionID, View>>;
@@ -158,11 +160,12 @@ export function buildViews(
       summary: summaryOf(tasks, M.summarizeTasks),
       rows: rowsOf(
         tasks,
-        M.taskRows,
+        (data) => M.taskRows(data, now),
         "no open luvus tasks for this repository",
       ),
       hidden: unreachable || silent(tasks),
       updated: tasks.updated,
+      actions: tasks.data ? M.projectActions(tasks.data) : [],
     },
     deploy: {
       summary: summaryOf(deploy, (data) => M.summarizeDeploy(data, now)),
