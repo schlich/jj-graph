@@ -15,6 +15,8 @@ use jj_shape::load::{Loaded, Scope, load, short};
 use jj_shape::shapes::{Shape, classify, leaks};
 use jj_shape::{dot, hoist, skeleton};
 
+mod tui;
+
 /// Plan, check, and normalize Jujutsu change graphs against the code's
 /// dependency graph.
 #[derive(Parser)]
@@ -144,6 +146,16 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Browse and edit the change graph interactively, with each change's
+    /// distance from the normal form beside it.
+    Tui {
+        /// The changes to show.
+        #[arg(short = 'r', long = "revisions", default_value = tui::DEFAULT_REVSET)]
+        revisions: String,
+        /// The changes to check against their normal form.
+        #[arg(long, default_value = "trunk()..@")]
+        scope: String,
+    },
     /// The diff editor jj runs while splitting a change.
     #[command(hide = true)]
     SplitEditor {
@@ -210,10 +222,27 @@ fn check(jj: &Jj, a: &CheckArgs) -> Result<ExitCode> {
 
 fn print_check(l: &Loaded, r: &Check) {
     println!("{} changes in scope", l.graph.parents.len());
+    for (_, line) in check_findings(l, r) {
+        if !line.is_empty() {
+            println!("{line}");
+        }
+    }
+    if r.is_normal() {
+        println!("✓ the graph is in normal form");
+    }
+}
+
+/// Each finding of `check` as a line, with the change it concerns.
+fn check_findings(l: &Loaded, r: &Check) -> Vec<(Id, String)> {
+    let mut out = Vec::new();
     let a = l.graph.ancestry();
     if !r.cycle.is_empty() {
         let names: Vec<String> = r.cycle.iter().map(|v| name(l, v)).collect();
-        println!("✗ these changes require each other: {}", names.join(", "));
+        let line = format!("✗ these changes require each other: {}", names.join(", "));
+        // One line for the report; every change on the cycle is marked.
+        for (i, v) in r.cycle.iter().enumerate() {
+            out.push((v.clone(), if i == 0 { line.clone() } else { String::new() }));
+        }
     }
     for (u, v) in &r.unsatisfied {
         let why: Vec<String> = l
@@ -222,45 +251,51 @@ fn print_check(l: &Loaded, r: &Check) {
             .iter()
             .map(ToString::to_string)
             .collect();
-        println!(
-            "✗ {} {} from {} but does not descend from it",
-            name(l, v),
-            why.join("; "),
-            name(l, u)
-        );
+        out.push((
+            v.clone(),
+            format!(
+                "✗ {} {} from {} but does not descend from it",
+                name(l, v),
+                why.join("; "),
+                name(l, u)
+            ),
+        ));
     }
     for (p, v) in &r.unneeded {
-        println!(
-            "✗ {} sits on {}, which it does not need",
-            name(l, v),
-            name(l, p)
-        );
+        out.push((
+            v.clone(),
+            format!(
+                "✗ {} sits on {}, which it does not need",
+                name(l, v),
+                name(l, p)
+            ),
+        ));
     }
     for (p, v) in &r.redundant {
-        println!(
-            "✗ {} lists {} as a parent, but another parent already descends from it",
-            name(l, v),
-            name(l, p)
-        );
+        out.push((
+            v.clone(),
+            format!(
+                "✗ {} lists {} as a parent, but another parent already descends from it",
+                name(l, v),
+                name(l, p)
+            ),
+        ));
     }
     for v in &r.mixed {
         let c = &l.graph.info[v];
-        let contracts: Vec<&String> = c.contracts.iter().collect();
+        let contracts: Vec<&str> = c.contracts.iter().map(String::as_str).collect();
         let impls: Vec<String> = c.impl_defs().into_iter().collect();
-        println!(
-            "! {} defines contracts ({}) and implementations ({}); `jj-shape normalize --hoist` splits it",
-            name(l, v),
-            contracts
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
-            impls.join(", ")
-        );
+        out.push((
+            v.clone(),
+            format!(
+                "! {} defines contracts ({}) and implementations ({}); `jj-shape normalize --hoist` splits it",
+                name(l, v),
+                contracts.join(", "),
+                impls.join(", ")
+            ),
+        ));
     }
-    if r.is_normal() {
-        println!("✓ the graph is in normal form");
-    }
+    out
 }
 
 #[derive(Serialize)]
@@ -677,6 +712,7 @@ fn main() -> ExitCode {
                 dry_run,
                 json,
             } => skeleton(&jj, files, onto, *dry_run, *json),
+            Cmd::Tui { revisions, scope } => tui::run(&jj, revisions, scope),
             Cmd::SplitEditor { .. } => unreachable!(),
         }
     })();

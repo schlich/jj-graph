@@ -7,6 +7,7 @@ descends from the changes that define what it references (soundness) and
 from nothing it does not need (minimality).
 
 ```nu
+jj-shape tui                         # browse and edit the graph in the terminal
 jj-shape check                       # how far trunk()..@ is from its normal form; exits 1 if not normal
 jj-shape plan --cosmetic --hoist     # the normal form and the rebases that reach it; changes nothing
 jj-shape normalize --cosmetic --hoist  # rewrite trunk()..@ into its normal form, as one operation
@@ -17,8 +18,26 @@ jj-shape shapes --every -- cargo test  # run it in every change (the guide's ato
 jj-shape skeleton design.dot features/*.feature  # a ghost graph from a Graphviz diagram and Gherkin specs
 ```
 
-Every command takes `-r REVSET` (default `trunk()..@`) and `-R DIR`; most
-take `--json`.
+Use `-R DIR` to open a different workspace. The analysis commands that accept
+`-r REVSET` default to `trunk()..@` and also accept `--json`.
+
+## Terminal browser
+
+`jj-shape tui` shows trunk, the working copy, and open changes. Use `-r REVSET`
+to choose what to browse and `--scope REVSET` to choose what the dependency
+check and normalization operate on. The check scope defaults to `trunk()..@`.
+
+The footer shows the current mode and its shortcuts. In NORMAL, move with
+`j` and `k` or the arrow keys, open the selected change's diff with Enter,
+and filter the graph with `/`. Use `r` and `s` to select rebase and squash
+targets, `Ctrl+D` to edit the description's first line, and `Ctrl+B` to set
+a bookmark. `c` shows dependency findings and `N` asks before normalizing.
+`Esc` returns to NORMAL.
+
+Use `:` for non-interactive JJ commands such as `git fetch`, `bookmark list`,
+and `op log`. Enter arguments after the displayed `jj` prompt. Command
+output opens in DETAIL. Run commands that open an editor, including
+interactive splits, from the shell.
 
 ## Install
 

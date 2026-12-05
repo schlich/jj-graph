@@ -15,8 +15,10 @@ anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 gherkin = "0.16.0"
 graphviz-rust = { version = "0.9.9", default-features = false }
+ratatui = "0.30.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+shlex = "2.0.1"
 similar = "3.2.0"
 tempfile = "3.27.0"
 tree-sitter = "0.27.1"
