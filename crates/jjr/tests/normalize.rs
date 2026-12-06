@@ -603,8 +603,8 @@ fn a_merge_that_needs_both_lines_of_work_is_not_a_megamerge() {
 }
 
 // ---------------------------------------------------------------------------
-// Properties over generated graphs (Hegel). Each mirrors a rule of the brief
-// the stages are held to; `spec/Session.qnt` models the session around them.
+// Properties over generated graphs (Hegel). Each mirrors a rule the stages
+// are held to; `spec/Session.qnt` models the session around them.
 
 const IDS: [&str; 6] = [
     "mmmmmmmm", "nnnnnnnn", "oooooooo", "pppppppp", "qqqqqqqq", "rrrrrrrr",

@@ -1,14 +1,14 @@
 // A steppable normalization session: jj-graph walks a repository through
 // seven stages, one at a time, and the user decides at every gate.
 //
-// docs/jj-norm-strategy.md (sections 2 and 3) asks for normalization the
-// user steps through instead of a batch script. Every stage k in 0..6 has the
-// same four beats: Observe the repository read-only, Propose a pure plan
-// (previewed on a detached operation), let the user Decide, and then apply
-// the plan, record a decision and re-propose, skip the stage, go back one
-// stage, or abort. Here `propose` is Observe and Propose together, since
-// both only read; it leaves the session in the Decide beat. The stages, and
-// the defect markers each one clears:
+// The user steps through the normalization instead of running it as one
+// batch rewrite. Every stage k in 0..6 has the same four beats: Observe the
+// repository read-only, Propose a pure plan (previewed on a detached
+// operation), let the user Decide, and then apply the plan, record a
+// decision and re-propose, skip the stage, go back one stage, or abort. Here
+// `propose` is Observe and Propose together, since both only read; it leaves
+// the session in the Decide beat. The stages, and the defect markers each
+// one clears:
 //
 //   0 Preflight & fences      snapshot working copies with unsnapshotted
 //                             edits on disk ("unsnapshotted")
