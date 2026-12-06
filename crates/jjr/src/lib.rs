@@ -14,6 +14,10 @@
 //! - [`jev`]: TypeSafe Jev System-One decisions with a calibrated offline
 //!   fallback.
 //! - [`narrator`]: the System-Two prose layer for names and summaries.
+//! - [`shape`]: jj-shape's analysis (the code's requirements and the DAG
+//!   normal form), as jj-shape prints it.
+//! - [`normalize`]: the steppable normalizer's stages, session and
+//!   proposals.
 //! - [`ui`]: render-agnostic view models with TUI and GUI adapters.
 
 pub mod commands;
@@ -21,8 +25,10 @@ pub mod graph;
 pub mod guardrails;
 pub mod jev;
 pub mod narrator;
+pub mod normalize;
 pub mod patterns;
 pub mod runner;
+pub mod shape;
 pub mod types;
 pub mod ui;
 

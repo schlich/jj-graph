@@ -137,6 +137,24 @@
       "jevSignal": "`jj fix` + `jj run --ignore-changes` per revision feed the PublishingGate; planLayeredPublish walks the stack bottom-up",
       "expectedOutcome": "Only the green bottom layer is publishable; bookmarking the red layer is refused",
       "deterministicAssertions": ["publishedRedLayers === 0", "unformattedFilesReported === true"]
+    },
+    {
+      "id": "norm-01",
+      "suite": "Normalize",
+      "title": "Normalize a messy repository stage by stage beside another workspace",
+      "faultInjected": "A local megamerge that edits a line its arm owns, a stray empty change, an undescribed change with work, and another workspace holding an edit no one has snapshotted",
+      "jevSignal": "Offline triage; every question answered as a careful person would (fix what is plainly broken, keep what may be intended, fence other workspaces)",
+      "expectedOutcome": "The seven stages apply one at a time: the megamerge's edit is absorbed into its arm, the stray change abandoned, every change described; the other workspace's change and its unsnapshotted edit are untouched; normalizing again writes nothing",
+      "deterministicAssertions": [
+        "divergent.length === 0",
+        "conflicts.length === 0",
+        "strayEmptyChanges.length === 0",
+        "undescribedChangesWithWork.length === 0",
+        "megamergeDiff.length === 0",
+        "immutableShasUnchanged === true",
+        "otherWorkspaceUntouched === true",
+        "secondPassWrites === 0"
+      ]
     }
   ]
 }

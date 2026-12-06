@@ -1,0 +1,147 @@
+{
+  "format": "jj-shape.analysis/1",
+  "op": "5d540848f4ca6dc5080c99a402fdabdb7d19f6fb174eb6e9501974270315ccdfcc89fe9dfdbebe56d2184c69c27629f0c3b83c12c352f237184998a1560e9e13",
+  "scope": "trunk()..@",
+  "changes": [
+    {
+      "change": "nrrkmoslxropxqmnloolunupnspqszll",
+      "commit": "62b59af3556edf8f787aa3f7b6bb285115e45129",
+      "title": "uses alpha",
+      "parents": [
+        "pwyqxqwnquqlwymysklkoylysnsmqtlt"
+      ],
+      "anchor": null,
+      "files": [
+        "src/b.rs"
+      ],
+      "defines": [
+        "beta"
+      ],
+      "contracts": [],
+      "references": [
+        "alpha"
+      ],
+      "cosmetic": false,
+      "hoistable": false
+    },
+    {
+      "change": "pwyqxqwnquqlwymysklkoylysnsmqtlt",
+      "commit": "c45aae7f7a4cfc28c2797ab800ebe0aa60f21abe",
+      "title": "alpha",
+      "parents": [
+        "473ce099b36ffbcd73f1cb0dc884f7bd1c9bb99b"
+      ],
+      "anchor": null,
+      "files": [
+        "src/a.rs"
+      ],
+      "defines": [
+        "alpha"
+      ],
+      "contracts": [],
+      "references": [],
+      "cosmetic": false,
+      "hoistable": false
+    },
+    {
+      "change": "vswuqslqwukvvrxxryuylqnpnksuxnrt",
+      "commit": "c44885a4c063a93508783f385b3d556adddc5ea8",
+      "title": "(no description)",
+      "parents": [
+        "zpvsnvxwnqvoouswnuvkulxulquxxtlt"
+      ],
+      "anchor": "working copy",
+      "files": [],
+      "defines": [],
+      "contracts": [],
+      "references": [],
+      "cosmetic": false,
+      "hoistable": false
+    },
+    {
+      "change": "zpvsnvxwnqvoouswnuvkulxulquxxtlt",
+      "commit": "a4e9fd1d9d2ebba426fd6d6f915923992e8a5eb2",
+      "title": "unrelated",
+      "parents": [
+        "nrrkmoslxropxqmnloolunupnspqszll"
+      ],
+      "anchor": null,
+      "files": [
+        "docs/notes.md"
+      ],
+      "defines": [],
+      "contracts": [],
+      "references": [],
+      "cosmetic": false,
+      "hoistable": false
+    }
+  ],
+  "bases": [
+    "473ce099b36ffbcd73f1cb0dc884f7bd1c9bb99b"
+  ],
+  "requirements": [
+    {
+      "lower": "nrrkmoslxropxqmnloolunupnspqszll",
+      "upper": "vswuqslqwukvvrxxryuylqnpnksuxnrt",
+      "reasons": [
+        "keeps its tree"
+      ]
+    },
+    {
+      "lower": "pwyqxqwnquqlwymysklkoylysnsmqtlt",
+      "upper": "nrrkmoslxropxqmnloolunupnspqszll",
+      "reasons": [
+        "uses alpha"
+      ]
+    },
+    {
+      "lower": "pwyqxqwnquqlwymysklkoylysnsmqtlt",
+      "upper": "vswuqslqwukvvrxxryuylqnpnksuxnrt",
+      "reasons": [
+        "keeps its tree"
+      ]
+    },
+    {
+      "lower": "zpvsnvxwnqvoouswnuvkulxulquxxtlt",
+      "upper": "vswuqslqwukvvrxxryuylqnpnksuxnrt",
+      "reasons": [
+        "keeps its tree"
+      ]
+    }
+  ],
+  "target": {
+    "nrrkmoslxropxqmnloolunupnspqszll": [
+      "pwyqxqwnquqlwymysklkoylysnsmqtlt"
+    ],
+    "pwyqxqwnquqlwymysklkoylysnsmqtlt": [
+      "473ce099b36ffbcd73f1cb0dc884f7bd1c9bb99b"
+    ],
+    "vswuqslqwukvvrxxryuylqnpnksuxnrt": [
+      "nrrkmoslxropxqmnloolunupnspqszll",
+      "zpvsnvxwnqvoouswnuvkulxulquxxtlt"
+    ],
+    "zpvsnvxwnqvoouswnuvkulxulquxxtlt": [
+      "473ce099b36ffbcd73f1cb0dc884f7bd1c9bb99b"
+    ]
+  },
+  "steps": [
+    {
+      "change": "zpvsnvxwnqvoouswnuvkulxulquxxtlt",
+      "onto": [
+        "473ce099b36ffbcd73f1cb0dc884f7bd1c9bb99b"
+      ]
+    },
+    {
+      "change": "vswuqslqwukvvrxxryuylqnpnksuxnrt",
+      "onto": [
+        "nrrkmoslxropxqmnloolunupnspqszll",
+        "zpvsnvxwnqvoouswnuvkulxulquxxtlt"
+      ]
+    }
+  ],
+  "commands": [
+    "jj rebase -s 'change_id(zpvsnvxwnqvoouswnuvkulxulquxxtlt)' -o 'commit_id(473ce099b36ffbcd73f1cb0dc884f7bd1c9bb99b)'",
+    "jj rebase -s 'change_id(vswuqslqwukvvrxxryuylqnpnksuxnrt)' -o 'change_id(nrrkmoslxropxqmnloolunupnspqszll)' -o 'change_id(zpvsnvxwnqvoouswnuvkulxulquxxtlt)'"
+  ],
+  "refusal": null
+}

@@ -93,7 +93,7 @@ async function refresh({ quiet = false } = {}) {
   }
 }
 
-async function post(path, body = {}) {
+async function post(path, body = {}, { onError = (message) => toast(message, { error: true }) } = {}) {
   if (S.busy) return null;
   S.busy = true;
   document.body.classList.add('busy');
@@ -103,7 +103,7 @@ async function post(path, body = {}) {
     if (data.state) setState(data.state);
     return data;
   } catch (err) {
-    toast(err.message, { error: true });
+    onError(err.message);
     return null;
   } finally {
     S.busy = false;
@@ -398,6 +398,7 @@ function renderStatus() {
     if (S.mode === 'PICK') hints = [['j/k', 'target'], ['Enter', 'choose'], ['m/Esc', 'NORMAL']];
     else if (S.mode === 'DRAG') hints = [['drop', 'on a change or edge'], ['Esc', 'NORMAL']];
     else if (S.mode === 'INPUT') hints = [['Ctrl+Enter', 'confirm'], ['Esc', 'NORMAL']];
+    else if (S.mode === 'NORMALIZE') hints = normalizeHints();
     else if (S.mode === 'HISTORY') {
       hints = [['[ ]', 'older / newer operation'], ['Enter', 'restore to here'], ['j/k', 'select']];
       if (selectedNode()) hints.push(['v', 'diff'], ['h', 'evolution']);
@@ -407,13 +408,14 @@ function renderStatus() {
       if (selectedNode()) hints.push(...ACTIONS.map((a) => [a.key, a.label.replace(/[…↓ ]+$/, '').toLowerCase()]), ['Esc', 'deselect']);
       if (dryOn) hints.push(['u', 'undo'], ['y', 'apply'], ['x', 'discard'], ['p', 'steps']);
       if (S.state?.dry.redo.length) hints.push(['r', 'redo']);
-      hints.push(['[', 'HISTORY'], [':', 'jj command'], ['/', 'revset'], ['f', 'fit']);
+      hints.push(['[', 'HISTORY'], ['z', 'NORMALIZE'], [':', 'jj command'], ['/', 'revset'], ['f', 'fit']);
     }
     $('#hints').innerHTML = hints.map(([k, v]) => `<span><kbd>${esc(k)}</kbd> ${esc(v)}</span>`).join('');
   } else {
     if (S.mode === 'PICK') hints = ['tap the destination change or edge', 'tap empty space to cancel'];
     else if (S.mode === 'DRAG') hints = ['drop on a change or an edge', 'drop on empty space to cancel'];
     else if (S.mode === 'INPUT') hints = ['tap outside to cancel'];
+    else if (S.mode === 'NORMALIZE') hints = ['tap a choice to answer it', 'Apply writes the stage', 'tap outside to close; the session stays'];
     else if (S.mode === 'HISTORY') hints = ['tap a dot on the timeline to move through time', 'Back returns to now'];
     else hints = ['drag a grip to move a change', 'drag an edge to reparent', 'drag a bookmark to move it', 'tap for actions', 'tap the timeline to look back'];
     $('#hints').innerHTML = hints.map((h) => `<span>${esc(h)}</span>`).join('');
@@ -451,16 +453,17 @@ function banner(text) {
 // ---------------------------------------------------------------- sheet
 
 let modeBeforeSheet = 'NORMAL';
-function openSheet(title, body, { wide = false } = {}) {
+/** Show `body` in the sheet, in `mode` (INPUT, or a panel's own mode). */
+function openSheet(title, body, { wide = false, mode = 'INPUT' } = {}) {
   $('#sheetTitle').textContent = title;
   const el = $('#sheetBody');
   el.replaceChildren(...(Array.isArray(body) ? body : [body]));
   sheet.classList.toggle('wide', wide);
   if (!sheet.open) {
-    modeBeforeSheet = S.mode === 'INPUT' ? 'NORMAL' : S.mode;
+    modeBeforeSheet = ['INPUT', 'NORMALIZE'].includes(S.mode) ? 'NORMAL' : S.mode;
     sheet.showModal();
   }
-  setMode('INPUT');
+  setMode(mode);
 }
 function closeSheet() {
   if (sheet.open) sheet.close();
@@ -1182,8 +1185,296 @@ async function publishPlan(box, btn, target) {
   }
 }
 
+// ---------------------------------------------------------------- normalize
+
+// The steppable normalizer (/api/normalize): seven stages, one at a time,
+// each previewed on detached operations and written only when the person
+// applies it. The panel draws the server's view model, the same one the MCP
+// tools print, in its own NORMALIZE mode.
+const N = {
+  view: null, // the session's view model, or null when there is none
+  working: '', // what the panel waits for, if anything
+  notice: '', // what the last step did
+  error: '',
+  armed: null, // the timer while Abort waits for its second press
+};
+const STAGE_MARK = { done: '✓', skipped: '–', current: '→', pending: '·' };
+const NORMALIZE_WORKING = {
+  start: 'Starting, and previewing the first stage…',
+  decide: 'Recording the answer, and previewing the stage again…',
+  apply: 'Applying the stage beside other workspaces…',
+  skip: 'Skipping the stage…',
+  back: 'Taking the last stage back out…',
+  abort: 'Taking every applied stage back out…',
+};
+const NORMALIZE_DONE = {
+  start: 'Started.',
+  decide: 'Answered.',
+  apply: 'Applied.',
+  skip: 'Skipped the stage; it stays undone.',
+  back: 'Took the last stage back out; everyone else’s work stays.',
+  abort: 'Aborted: every applied stage was taken back out; everyone else’s work stays.',
+};
+
+async function normalizeSheet() {
+  if (S.at) return toast('Normalizing works on the present: press Esc to return to it first.');
+  normalizeDisarm();
+  Object.assign(N, { working: 'Reading the normalization, and previewing its stage…', notice: '', error: '' });
+  openSheet('Normalize', normalizeBody(), { wide: true, mode: 'NORMALIZE' });
+  await normalizeLoad();
+}
+
+/** Read the session again, with its current stage previewed. */
+async function normalizeLoad() {
+  try {
+    N.view = (await api('/api/normalize?preview=1')).normalize.view;
+  } catch (err) {
+    N.error = err.message;
+  }
+  N.working = '';
+  normalizeRender();
+}
+
+async function normalizeStep(route, body = {}) {
+  if (S.busy || N.working) return;
+  normalizeDisarm();
+  Object.assign(N, { working: NORMALIZE_WORKING[route], notice: '', error: '' });
+  normalizeRender();
+  const data = await post(`/api/normalize/${route}`, body, { onError: (message) => { N.error = message; } });
+  if (!data) {
+    // Show what the session is now: a failed step may still have moved it.
+    N.working = 'Reading the normalization again…';
+    normalizeRender();
+    return normalizeLoad();
+  }
+  N.view = data.normalize.view;
+  N.working = '';
+  const moved = route !== 'decide' && N.view?.status === 'active' ? ` Now at stage ${N.view.title}.` : '';
+  N.notice = N.view?.status === 'finished' && route !== 'back'
+    ? 'Finished: every stage was applied or skipped.'
+    : NORMALIZE_DONE[route] + moved;
+  normalizeRender();
+}
+
+async function normalizeRefresh() {
+  if (S.busy || N.working) return;
+  Object.assign(N, { working: 'Previewing the stage again…', notice: '', error: '' });
+  normalizeRender();
+  await normalizeLoad();
+}
+
+/** Abort takes two presses: the first arms it for four seconds. */
+function normalizeAbort() {
+  if (!N.armed) {
+    N.armed = setTimeout(() => { N.armed = null; normalizeRender(); }, 4000);
+    return normalizeRender();
+  }
+  normalizeStep('abort');
+}
+
+function normalizeDisarm() {
+  clearTimeout(N.armed);
+  N.armed = null;
+}
+sheet.addEventListener('close', normalizeDisarm);
+
+function normalizeRender() {
+  if (!sheet.open || S.mode !== 'NORMALIZE') return;
+  const body = normalizeBody();
+  $('#sheetBody').replaceChildren(body);
+  // Keep the keyboard in the panel without pressing anything by accident.
+  if (!$('#sheetBody').contains(document.activeElement)) body.focus({ preventScroll: true });
+  renderStatus();
+}
+
+function normalizeBody() {
+  const vm = N.view;
+  const body = h('<div class="form norm" tabindex="-1"></div>');
+  if (N.working) body.append(h(`<div class="note" role="status">${esc(N.working)}</div>`));
+  else if (N.notice) body.append(h(`<div class="note" role="status">${esc(N.notice)}</div>`));
+  if (N.error) body.append(h(`<div class="note warn" role="alert">✗ ${esc(N.error)}</div>`));
+  if (!vm) {
+    if (!N.working) body.append(normalizeStartForm());
+    return body;
+  }
+  body.append(normalizeHeader(vm), normalizeProgress(vm));
+  if (vm.status !== 'active') {
+    const what = vm.status === 'finished' ? 'every stage was applied or skipped.' : 'every applied stage was taken back out.';
+    body.append(h(`<div class="note"><b>${esc(vm.status.toUpperCase())}</b> · ${what}</div>`));
+    if (vm.checkpoints.length) body.append(normalizeCheckpoints(vm));
+    if (vm.canBack) body.append(normalizeButtons(vm));
+    if (!N.working) body.append(normalizeStartForm());
+    return body;
+  }
+  body.append(h(`<div class="note"><b>Stage ${esc(vm.title)}</b><br>Locks in: ${esc(vm.invariant)}</div>`));
+  body.append(...normalizeQuestions(vm), ...normalizeActions(vm));
+  for (const r of vm.refusals) body.append(h(`<div class="note warn">✗ Refused: ${esc(r)}</div>`));
+  for (const a of vm.advisories) body.append(h(`<div class="note">${esc(a)}</div>`));
+  body.append(...normalizePreview(vm));
+  if (vm.checkpoints.length) body.append(normalizeCheckpoints(vm));
+  body.append(normalizeButtons(vm));
+  return body;
+}
+
+function normalizeHeader(vm) {
+  const fences = vm.fences.length ? ` · fenced: ${vm.fences.map((f) => `<code>${esc(f)}</code>`).join(', ')}` : '';
+  return h(`<div class="note">Session <code>${esc(vm.sessionId)}</code> · scope <code>${esc(vm.scope)}</code>`
+    + ` · auto-safe ${vm.autoSafe ? 'on' : 'off'}${fences}</div>`);
+}
+
+/** The seven stages, the current one marked as the step. */
+function normalizeProgress(vm) {
+  const ol = h('<ol class="norm-progress" aria-label="Stages"></ol>');
+  for (const c of vm.progress) {
+    ol.append(h(`<li class="${esc(c.state)}"${c.state === 'current' ? ' aria-current="step"' : ''}>`
+      + `<span aria-hidden="true">${STAGE_MARK[c.state] ?? ''}</span> ${c.index} ${esc(c.title)}`
+      + `<span class="visually-hidden"> (${esc(c.state)})</span></li>`));
+  }
+  return ol;
+}
+
+function normalizeQuestions(vm) {
+  const first = vm.questions.find((q) => q.open);
+  return vm.questions.map((q) => {
+    const box = h(`<fieldset class="norm-q${q.open ? ' open' : ''}"><legend>`
+      + `${q.open ? '<span class="state red">DECIDE</span> ' : ''}${esc(q.prompt)}</legend></fieldset>`);
+    q.options.forEach((o, i) => {
+      const chosen = q.answer === o.id;
+      const b = h(`<button type="button" class="opt${chosen ? ' chosen' : ''}" aria-pressed="${chosen}"${N.working ? ' disabled' : ''}>`
+        + `<div class="t">${esc(o.label)}${chosen && q.defaulted ? ' <span class="s">(default)</span>' : ''}`
+        + `${q === first && i < 9 ? `<kbd>${i + 1}</kbd>` : ''}</div>`
+        + (o.detail ? `<div class="s">${esc(o.detail)}</div>` : '') + '</button>');
+      b.onclick = () => normalizeStep('decide', { key: q.key, choice: o.id });
+      box.append(b);
+    });
+    return box;
+  });
+}
+
+function normalizeActions(vm) {
+  if (!vm.actions.length) return [h('<div class="note">Nothing to run: the stage’s invariant already holds here.</div>')];
+  const list = h('<ol class="steps"></ol>');
+  for (const a of vm.actions) {
+    list.append(h(`<li><div>${esc(a.label)} <span class="state ${a.safe ? 'green' : 'unknown'}">${a.safe ? 'SAFE' : 'REVIEW'}</span></div>`
+      + `<code>${esc(a.command)}</code>${a.reason ? `<div class="s">${esc(a.reason)}</div>` : ''}</li>`));
+  }
+  const n = vm.actions.length;
+  return [h(`<div class="note"><b>${n} action${n === 1 ? '' : 's'}</b> · run on detached operations, then integrated beside other workspaces’ work</div>`), list];
+}
+
+function normalizePreview(vm) {
+  if (!vm.previewed) return [h('<div class="note">Not previewed: preview it before applying.</div>')];
+  const checks = vm.checks.map((c) => `<span class="state ${c.ok ? 'green' : 'red'}">${c.ok ? '✓' : '✗'} ${esc(c.name)}</span>`).join(' · ');
+  const out = [h(`<div class="note"><b>Preview</b> · ${checks || 'nothing to write'}`
+    + `${vm.previewError ? ` · <span class="warn">✗ ${esc(vm.previewError)}</span>` : ''}</div>`)];
+  const failed = [
+    ...vm.checks.filter((c) => !c.ok).map((c) => [c.name, c.detail]),
+    ...vm.commands.filter((c) => !c.ok).map((c) => [c.command, c.output]),
+  ];
+  if (failed.length) {
+    const list = h('<ol class="steps"></ol>');
+    for (const [what, why] of failed) list.append(h(`<li><div><span class="state red">FAILED</span> ${esc(what)}</div><div class="s">${esc(why)}</div></li>`));
+    out.push(list);
+  }
+  if (vm.diff.length) {
+    const list = h('<ol class="steps"></ol>');
+    const ids = (parents) => parents.map((p) => p.slice(0, 8)).join(', ') || 'none';
+    for (const d of vm.diff) {
+      const moved = d.status === 'moved' ? `<div class="s">parents ${esc(ids(d.beforeParents))} → ${esc(ids(d.afterParents))}</div>` : '';
+      list.append(h(`<li><div><span class="state ${d.status === 'gone' ? 'red' : 'green'}">${esc(d.status.toUpperCase())}</span>`
+        + ` <code style="display:inline">${esc(d.change.slice(0, 8))}</code> ${esc(d.title || '(no description)')}</div>${moved}</li>`));
+    }
+    out.push(list);
+  }
+  return out;
+}
+
+function normalizeCheckpoints(vm) {
+  const index = (stage) => vm.progress.find((p) => p.stage === stage)?.index ?? '';
+  const parts = vm.checkpoints.map((c) => `${index(c.stage)} ${esc(c.title)} (${c.changed
+    ? `${c.actions.length} action${c.actions.length === 1 ? '' : 's'}` : 'nothing to write'})`);
+  return h(`<div class="note"><b>Applied</b> · ${parts.join(' · ')}</div>`);
+}
+
+function normalizeButtons(vm) {
+  const row = h('<div class="row"></div>');
+  const add = (label, key, cls, enabled, run) => {
+    const b = h(`<button type="button" class="${cls}"${enabled && !N.working ? '' : ' disabled'}>${esc(label)}<kbd>${esc(key)}</kbd></button>`);
+    b.onclick = run;
+    row.append(b);
+  };
+  const active = vm.status === 'active';
+  if (active) add(N.armed ? 'Abort: press again' : 'Abort', 'X', 'ghost danger', true, normalizeAbort);
+  add('Back', 'b', 'ghost', vm.canBack, () => normalizeStep('back'));
+  if (active) {
+    add('Skip', 's', 'ghost', true, () => normalizeStep('skip'));
+    add('Preview again', 'p', 'ghost', true, normalizeRefresh);
+    add('Apply', 'a', 'primary', vm.canApply, () => normalizeStep('apply'));
+  }
+  return row;
+}
+
+function normalizeStartForm() {
+  const form = h('<form class="form norm-start" method="dialog">'
+    + '<div class="note">Seven stages, one at a time: preflight and fences, hygiene, special nodes, decomposition, the DAG normal form, verification, polish. '
+    + 'Each is previewed on detached operations and written only when you apply it, and stopping after any stage leaves a valid repository. '
+    + 'Other workspaces stay fenced unless you include them, and nothing is pushed.</div>'
+    + '<label>Scope<input name="scope" placeholder="mutable()" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label>'
+    + '<label class="check"><input type="checkbox" name="autoSafe"> Auto-safe: apply every stage that needs no decision, and stop at the first that does</label>'
+    + `<div class="row"><button class="primary"${N.working ? ' disabled' : ''}>Start<kbd>Enter</kbd></button></div></form>`);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const scope = form.elements.scope.value.trim();
+    normalizeStep('start', { ...(scope ? { scope } : {}), autoSafe: form.elements.autoSafe.checked });
+  });
+  return form;
+}
+
+function normalizeHints() {
+  const vm = N.view;
+  if (N.working) return [['…', N.working.replace(/…$/, '')], ['Esc', 'NORMAL']];
+  const hints = [];
+  if (!vm || vm.status !== 'active') {
+    hints.push(['Enter', 'start']);
+    if (vm?.canBack) hints.push(['b', 'back']);
+  } else {
+    const open = vm.questions.find((q) => q.open);
+    if (open) hints.push([open.options.length > 1 ? `1-${Math.min(open.options.length, 9)}` : '1', 'answer']);
+    if (vm.questions.length) hints.push(['Tab Enter', 'choose']);
+    if (vm.canApply) hints.push(['a', 'apply']);
+    hints.push(['s', 'skip']);
+    if (vm.canBack) hints.push(['b', 'back']);
+    hints.push(['p', 'preview'], [N.armed ? 'X again' : 'X', 'abort']);
+  }
+  hints.push(['Esc', 'NORMAL']);
+  return hints;
+}
+
+function normalizeKey(e) {
+  if (S.busy || N.working) return;
+  const vm = N.view;
+  const key = e.key;
+  if (!vm || vm.status !== 'active') {
+    if (key === 'Enter' && !e.target.closest?.('button')) {
+      e.preventDefault();
+      $('#sheetBody form.norm-start')?.requestSubmit();
+    } else if (key === 'b' && vm?.canBack) normalizeStep('back');
+    return;
+  }
+  const open = vm.questions.find((q) => q.open);
+  if (/^[1-9]$/.test(key)) {
+    const choice = open?.options[Number(key) - 1];
+    if (choice) normalizeStep('decide', { key: open.key, choice: choice.id });
+  } else if (key === 'a' && vm.canApply) normalizeStep('apply');
+  else if (key === 's') normalizeStep('skip');
+  else if (key === 'b' && vm.canBack) normalizeStep('back');
+  else if (key === 'p') normalizeRefresh();
+  else if (key === 'X') normalizeAbort();
+}
+
 $('#revsetBtn').addEventListener('click', revsetDialog);
 $('#jjrBtn').addEventListener('click', jjrSheet);
+$('#normBtn').addEventListener('click', normalizeSheet);
 $('#cmdBtn').addEventListener('click', commandDialog);
 $('#fitBtn').addEventListener('click', fit);
 
@@ -1213,8 +1504,12 @@ document.addEventListener('keydown', (e) => {
     S.keyboard = true;
     renderStatus();
   }
-  if (sheet.open || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target.matches?.('input, textarea')) return;
+  if (sheet.open) {
+    if (S.mode === 'NORMALIZE') normalizeKey(e);
+    return;
+  }
   const key = e.key;
   if (S.mode === 'DRAG') {
     if (key === 'Escape') endDrag(false);
@@ -1247,6 +1542,7 @@ document.addEventListener('keydown', (e) => {
   else if (key === ':') { e.preventDefault(); commandDialog(); }
   else if (key === '/') { e.preventDefault(); revsetDialog(); }
   else if (key === 'f') fit();
+  else if (key === 'z') normalizeSheet();
   else if (key === 'u' && dryOn) post('/api/undo');
   else if (key === 'r' && S.state?.dry.redo.length) post('/api/redo');
   else if (key === 'x' && dryOn) post('/api/discard');

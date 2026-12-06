@@ -494,7 +494,10 @@ pub fn infer_intent_fallback(info: &IntentInfo<'_>) -> ChangeIntent {
     let lower = desc.to_lowercase();
     let prefix = info.megamerge_prefix.unwrap_or("local:").to_lowercase();
 
-    if lower.starts_with(&prefix) || lower.contains("megamerge") || info.mutable_parent_count >= 2 {
+    // A merge with edits and a description of its own needs both lines of
+    // work; it is not a composition.
+    let composition = info.mutable_parent_count >= 2 && (info.is_empty || desc.is_empty());
+    if lower.starts_with(&prefix) || lower.contains("megamerge") || composition {
         return ChangeIntent::Megamerge;
     }
     if info.is_working_copy && info.is_empty && desc.is_empty() {

@@ -16,10 +16,24 @@ jj-shape symbols -r 'trunk()..@'     # what each change defines and references
 jj-shape shapes -- cargo check       # boundary shapes; run a check in each affected change's tree
 jj-shape shapes --every -- cargo test  # run it in every change (the guide's atomicity)
 jj-shape skeleton design.dot features/*.feature  # a ghost graph from a Graphviz diagram and Gherkin specs
+jj-shape analyze -r 'mutable()'      # everything above as JSON, for jj-graph's normalizer
+jj-shape split --at-op OP --change ID --part contracts  # one split, on a detached operation
 ```
 
 Use `-R DIR` to open a different workspace. The analysis commands that accept
 `-r REVSET` default to `trunk()..@` and also accept `--json`.
+
+jj-shape is one of three parts of this repository's normalization. jjr's
+diagnostics say what is wrong with a graph by intent and shape; jj-shape
+says what the code itself requires and computes the one graph that
+satisfies exactly that; jj-graph's step-by-step normalizer (the
+[repository's README](../../README.md#normalize-a-repository-step-by-step))
+walks a repository through seven stages, asking a person at every real
+ambiguity, and takes its stage 4, the exact normal form, and its precise
+splits from jj-shape through `analyze` and `split`. Run on its own,
+`jj-shape normalize` is that stage 4 in one step. All three integrate what
+they write with the same cone checks (`spec/Apply.qnt`), and
+`spec/Session.qnt` models the stepping around them.
 
 ## Terminal browser
 
@@ -164,17 +178,62 @@ code still written against the old one, so it would not build.
 
 ## Applying a plan
 
-`normalize` never shows anyone half a plan (`spec/Apply.qnt`). It runs every
-command on a detached chain of operations (`--at-op`,
-`--no-integrate-operation`), then checks the chain's last operation: every
-change has its planned parents, none gained a conflict, every anchor and
-every workspace's working copy has the same tree, and every change's own diff
-is unchanged (item by item, for a change mergiraf merged under `--mergiraf`).
-Only then, and only if the repository's head operation is still
-the one it started from, does it run `jj op integrate`. A failed command or
-check leaves the repository as it was. If another operation races the
-integration and leaves a change divergent, jj-shape reverts its own
-operations with `jj op revert`, which keeps the other one.
+`normalize` never shows anyone half a plan, and never loses anyone else's
+work (`spec/Apply.qnt`). It runs every command on a detached chain of
+operations (`--at-op`, `--no-integrate-operation`), then checks the chain's
+last operation: every change has its planned parents, none gained a
+conflict, every anchor and every workspace's working copy has the same tree,
+and every change's own diff is unchanged (item by item, for a change
+mergiraf merged under `--mergiraf`). A failed command or check leaves the
+repository as it was.
+
+Other workspaces and agents may run operations while jj-shape plans. It
+integrates the chain with the protocol of `src/integrate.rs`, the same as
+jj-graph's apply. The chain's *cone* is what it depends on: the commits it
+rewrites or abandons, their parents and children, the parents of the commits
+it makes, `trunk()`, and the bookmarks on any of them or that it moves.
+
+- An operation since the plan started that left the cone alone, such as
+  another workspace's snapshot, is merged with the plan by
+  `jj op integrate`.
+- One that touched the cone stops the plan, and nothing is applied: plan
+  again on the new state.
+- One that raced the integration itself and made jj's merge come out
+  differently (a change divergent, its new commit rebased by the plan) has
+  the plan taken back out at once, by restoring that operation on top of the
+  merge, which keeps its work. Reverting the plan's own operations with
+  `jj op revert`, as jj-shape once did, can leave the change divergent.
+
+## For other programs: `analyze` and `split`
+
+jj-graph's steppable normalizer (the repository's README) takes the code's
+requirements, the normal form and the splits from jj-shape, but neither
+links the other: jj-shape keeps its own build and jj-graph runs it.
+
+`jj-shape analyze [-r REVSET] [--mergiraf] [--allow-new-combinations]
+[--allow-tree-changes]` prints one JSON document and changes nothing. Its
+`format` is `jj-shape.analysis/1`; jjr's reader (`crates/jjr/src/shape.rs`)
+refuses any other, so a change to the fields below is a new format.
+
+| Field | Holds |
+| --- | --- |
+| `op`, `scope` | The operation read and the revset given |
+| `changes` | Each change in scope: `change`, `commit`, `title`, `parents`, `anchor` (why its tree must stay, or null), `files`, `defines`, `contracts`, `references`, `cosmetic` (a `--cosmetic` split would move something), `hoistable` (a `--hoist` split would) |
+| `bases` | The commits below the scope it was built on |
+| `requirements` | `{lower, upper, reasons}`: `upper` requires `lower`, and why |
+| `target` | Each change's parents in the normal form, or null when there is none |
+| `steps`, `commands` | The rebases that reach it, as data and as `jj rebase` lines |
+| `refusal` | Null, or why there is no normal form to apply: `{kind, message, changes}` with `kind` one of `cycle`, `first-merge`, `anchor-growth`, `unsettled` |
+
+A refusal is part of the answer, not a failure: `analyze` still exits 0 and
+lists the changes and requirements, so the caller can say what to do.
+
+`jj-shape split --at-op OP --change ID --part cosmetic|contracts` runs one
+split, the same `jj squash --from v --insert-before v` the next section
+describes, on a detached operation after `OP`, and prints
+`{"op": ..., "precursor": ...}`: the new operation and the new change below
+`ID`, or nulls when nothing of it moves. Nothing is integrated; the caller
+checks the chain and integrates it.
 
 ## Splitting changes: precursors and contracts
 
@@ -287,10 +346,23 @@ safe and makes it less parallel. Other files only count by path.
   `tests/gherkin_examples.rs`: diffs against jj's own output, definitions,
   diagrams, features, skeletons, and merge leaks.
 - `spec/*.qnt`: `quint test` runs the examples; the flake check simulates
-  `NormalizeWide` and `SkeletonWide`, requires every `Witness*` to be
-  violated (so no invariant passes vacuously), and model checks `Apply`
-  (with liveness) and `Skeleton` with TLC. TLC over every graph of
-  `NormalizeTiny` takes about twelve minutes and runs as a remote check.
+  `NormalizeWide`, `SkeletonWide`, `ApplyWide`, and `SessionWide`, requires
+  every `Witness*` to be violated (so no invariant passes vacuously), and
+  model checks `Apply` (with liveness), `Skeleton`, and `SessionBounded` with
+  TLC. TLC over every graph of `NormalizeTiny` takes about twelve minutes and
+  runs as a remote check.
+- `spec/Session.qnt`: jj-graph's step-by-step normalization as a state
+  machine: seven stages that each lock in an invariant the later ones keep,
+  decisions that outlive `back`, `back` and `abort` that take out only the
+  session's own operations, fences no stage rewrites, splits only where
+  confirmed and never merged back, and no silent relabelling.
+- `tests/analyze.rs`: `analyze`'s JSON (requirements, steps, a cycle as a
+  refusal) and `split` on a detached operation, which leaves the change its
+  id and tree.
+- `tests/integrate.rs`: the integration protocol in real repositories: an
+  unrelated operation in another workspace is merged with the plan, one
+  inside the cone stops it, and a racing rewrite of the same change is taken
+  back out, keeping the other operation's work.
 
 ```nu
 # jj, quint, git, Graphviz's dot, and mergiraf on PATH; keep cargo's output

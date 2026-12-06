@@ -87,8 +87,9 @@ change is the same as dragging, done with taps: pick the change, then tap its
 destination. The `jj ▸` button dry-runs any command you type.
 
 With a keyboard, the status line at the bottom shows the current mode
-(`NORMAL`, `PICK`, `DRAG`, `HISTORY` or `INPUT`) and the keys that work in
-it. `[` and `]` step through the timeline.
+(`NORMAL`, `PICK`, `DRAG`, `HISTORY`, `NORMALIZE` or `INPUT`) and the keys
+that work in it. `[` and `]` step through the timeline, and `z` (or the
+**normalize** button) opens the step-by-step normalizer described below.
 
 ## How the dry run works
 
@@ -143,6 +144,92 @@ exactly what they mean to `jj`. Everything it writes (snapshots, dry-run
 steps, `op integrate`, `op restore`, `jj fix`, `jj run`) goes through the `jj`
 command itself, so command semantics, working-copy updates and Git
 import/export are exactly jj's.
+
+## Normalize a repository step by step
+
+A graph that has grown messy (copies of a change gone divergent, stray empty
+changes, a megamerge with edits in it, a change that tangles three areas,
+arms on an old trunk) is cleaned up in seven stages, one at a time. Each
+stage proposes what it would do, runs that on detached operations to show
+the result, and writes nothing until you apply it. Stopping after any stage
+leaves a valid repository, and every later stage keeps what an earlier one
+locked in.
+
+| Stage | Locks in |
+| --- | --- |
+| 0 Preflight & fences | `trunk()` and `immutable_heads()` resolve; other live workspaces are fenced; nothing in scope is unsnapshotted |
+| 1 Hygiene & convergence | No divergent change, no copy of work that already landed, no accidental empty change |
+| 2 Special-node hygiene | Megamerges are empty, unbookmarked and not `@`; no redundant merge parents or stray fixups |
+| 3 Targeted decomposition | Every change is cohesive and single-intent, free of debug code and secrets, with its tree kept |
+| 4 Exact DAG normal form | A minimal, conflict-free, intent-ordered DAG on a fresh `trunk()`, parallel arms kept |
+| 5 Verification & fixups | Every layer is formatted and green |
+| 6 Polish & publish plan | Every change is described; the graph reads clean and publish-ready |
+
+Three parts share the work, and none links another:
+
+- **jjr plans** (`jjr::normalize`). A stage's proposal is a pure function of
+  the graph, the facts jj-graph read for that stage, and the decisions made
+  so far: its actions (jj commands, a snapshot of an included workspace, a
+  jj-shape split), the questions only a person can settle, and what it
+  refuses. It never touches a repository, so it is tested on generated
+  graphs as well as examples.
+- **jj-shape solves** stage 4 and the precise splits of stage 3. `jj-shape
+  analyze` reads what each change requires of the others from the code and
+  computes the unique normal form; `jj-shape split` runs one split on a
+  detached operation. jj-graph runs it as a program and reads its JSON
+  (`jj-shape.analysis/1`, read by `jjr::shape`), found through `jj config
+  get jjr.shape-command`, then `$JJ_GRAPH_SHAPE`, then `PATH`; the flake's
+  `jj-graph` carries it on Linux, and `jjr.shape-command = "none"` turns it
+  off. Without it, stage 4 runs on jjr's reading of the graph alone and
+  asks wherever jj-shape would have known.
+- **jj-graph runs** each stage the way it applies a dry run: every action is
+  a step on a detached chain of operations, checked by the jjr guardrails;
+  the result is checked (each change keeps its own diff, moved changes have
+  the planned parents, no new conflicts, working copies keep their trees,
+  fenced changes are untouched); and the chain is integrated with the cone
+  checks above. Going back and aborting take stages out by the same relative
+  restore that undoes an apply, so nobody else's work is rewound.
+
+What every stage keeps to:
+
+- Another workspace is fenced by default: its working copy and the changes
+  below it are read-only anchors no stage rewrites. Including it runs
+  `jj util snapshot` in it first, so no unsnapshotted edit is lost. A
+  workspace whose directory is gone stays fenced unless you forget it.
+- A question is a real ambiguity, and only a person answers it: fencing or
+  including a workspace, splitting a change, dropping work that only looks
+  landed, a structural change that needs the behavioral change below it
+  (never relabelled behind your back). Some questions carry a safe default
+  that stands until someone decides otherwise.
+- A change is split only where a defect was confirmed, and always by moving
+  parts into new changes below it (`jj squash --from v --insert-before v`),
+  so it keeps its id, its tests and an area of its own.
+- Merges stay merges. A megamerge keeps its arms; a merge with a
+  description and edits of its own is a change that needs both arms, not a
+  megamerge.
+- No stage undoes another: stage 3 only splits off precursors (and folds a
+  tests-only change into its behavior when asked), stage 4 only rebases, and
+  no later stage squashes.
+- Nothing is pushed: stage 6 says what is ready to publish, and your forge
+  tool does it.
+- Normalizing a normalized repository changes nothing.
+
+A session is saved in the repository
+(`.jj/repo/jj-graph/normalize/<workspace>.json`), so the web UI, an agent's
+tools and a later process all step through the same one, with its
+decisions. Started with auto-safe, it applies every stage that needs no
+decision and previews clean, and stops at the first that needs a person.
+
+In the web UI, `z` or **normalize** opens the panel in `NORMALIZE` mode: the
+seven stages, the current one's questions (`1`–`9` answer the open one),
+its actions and preview, and `a` apply, `s` skip, `b` back, `p` preview
+again, `X` twice to abort; `Esc` closes it and the session stays. An agent
+steps through the same session with the `normalize_*` tools below.
+
+The protocol is specified in Quint, in `crates/jj-shape/spec`:
+`Normalize.qnt` (the normal form), `Apply.qnt` (integrating beside other
+workspaces' operations, and undoing), and `Session.qnt` (the session's
+stages, decisions, skip, back and abort, and its fences).
 
 ## Limits
 
@@ -428,6 +515,12 @@ or for one project, in its `.mcp.json`:
 | `verify_stack`, `publish_plan` | Run the verify command in each revision, then see which layers can be published |
 | `triage`, `assess_dependency`, `suggest_name` | Jev change triage, the stack-or-parallelize gate, and a title with a bookmark slug |
 | `recipe` | A jjr pattern's steps, each with the arguments to pass to `dry_run` |
+| `normalize_start`, `normalize_status`, `normalize_preview` | Start a step-by-step normalization (`scope`, `autoSafe`), and read its current stage, without or with the stage run on detached operations |
+| `normalize_decide`, `normalize_apply`, `normalize_skip` | Answer a stage's question (`key`, `choice`), apply the stage, or defer it |
+| `normalize_back`, `normalize_abort` | Take the last stage back out, or every stage, keeping everyone else's work |
+
+The normalizer's questions are the person's to answer: the server's
+instructions tell the agent to ask rather than choose.
 
 The graph shows 12-character change ids, and `dry_run` expands them to full
 ids, so the agent's plans replay cleanly after the repository changes
@@ -457,9 +550,11 @@ jj-graph reads, so it does not depend on jj-lib itself:
   of your work (single change, shallow stack, parallel arms, megamerge, resting)
   with its publishing rule, and diagnostics with dry-runnable fixes for
   structural-above-behavioral order, activation switches that are not on top or
-  not tiny, edited megamerges, clean conflict resolution, behavior without
-  tests, arms based on an old trunk, deep stacks, divergence, and Git features
-  jj does not support (submodules, LFS, `.gitattributes`, hooks).
+  not tiny, edited megamerges, redundant merge parents, interior merges,
+  overlapping parallel arms, uneven arm bases, undescribed changes, absorbable
+  fixups, clean conflict resolution, behavior without tests, arms based on an
+  old trunk, deep stacks, divergence, and Git features jj does not support
+  (submodules, LFS, `.gitattributes`, hooks).
 - **Verification and publishing (`jj-graph`, `jjr::runner`)**: **Verify
   stack** runs `jj fix` and the verify command (`jj run --ignore-changes`) in
   every mutable revision as operations it never keeps; the Publishing Gate
@@ -476,6 +571,10 @@ jj-graph reads, so it does not depend on jj-lib itself:
 - **Light LLM narrator (`jjr::narrator`)**: System-Two prose layer strictly
   for naming changes, bookmark slugs, and two-sentence diagnostic summaries
   (set `JJR_LLM_API_KEY` or `OPENAI_API_KEY`, with deterministic fallback).
+- **Step-by-step normalization (`jjr::normalize`, `jjr::shape`)**: the
+  seven stages' planners, the session (stages, decisions, checkpoints for
+  `back` and `abort`, fences), and the reader of jj-shape's analysis,
+  described [above](#normalize-a-repository-step-by-step).
 - **SDLC patterns & portable UI (`jjr::patterns`, `jjr::ui`)**: dry-run
   recipes (squash and edit workflows, *Tidy First?*, characterization tests,
   TDD red-test verification, Branch by Abstraction, expand & contract,
@@ -493,26 +592,42 @@ for the interactive reference documentation.
 `crates/jj-shape` keeps a stack's change graph a mirror of the code's
 dependency graph: `jj-shape check` reports what is out of place, and
 `plan` and `normalize` compute the unique normal form of `trunk()..@` and
-rebase to it as one verified jj operation. Its behaviour is specified in
-Quint and tested with Hegel properties. It has its own lockfile and Nix
-build, and runs on Linux; `nix run .#jj-shape` runs it, and
+rebase to it as one verified jj operation. It is also the exact solver
+behind stage 4 of the step-by-step normalizer, which reads it through
+`jj-shape analyze` and `jj-shape split`, and its standalone `normalize`
+integrates its result with the same cone checks as jj-graph's apply. jjr's
+diagnostics and jj-shape agree on one normal form: a merge jj-shape makes
+because a change needs both arms is no megamerge to jjr, a megamerge keeps
+its arms as an anchor does in jj-shape, and jjr leaves the order of a
+structural and a behavioral change to the code's requirements whenever
+jj-shape can read them. Its behaviour is
+specified in Quint and tested with Hegel properties. It has its own lockfile
+and Nix build, and runs on Linux; `nix run .#jj-shape` runs it, and
 [its README](crates/jj-shape/README.md) covers the model, the commands,
 and the limits.
 
 ## Develop
 
 ```sh
-cargo test --workspace                # jjr, the engine, and the 15 eval scenarios
+cargo test --workspace                # jjr, the engine, and the 16 eval scenarios
 cargo test -p jj-graph --test evals   # just the eval scenarios (evals/scenarios.json)
 node --test                           # the web UI's layout tests
 (cd .opencode/plugins/jj-graph && bun test)  # the OpenCode plugin's model and statecharts
+(cd crates/jj-shape && cargo test)    # jj-shape, with its Quint conformance tests
+(cd crates/jj-shape && quint test --main=NormalizeExamples spec/Normalize.qnt)
 ```
 
 The engine tests and eval scenarios build throwaway repositories with `jj`
 (and `git` for the convergence scenario's remote) and cover the dry-run plan,
-replay, apply, undo, history, evolution, the command model, pre-flight, jjr
-guardrails, verification, layered publishing, TypeSafe Jev workflows, and
-portable UI ViewModels.
+replay, apply beside other workspaces, undo, history, evolution, the command
+model, pre-flight, jjr guardrails, verification, layered publishing,
+TypeSafe Jev workflows, portable UI ViewModels, and the normalizer from a
+messy repository to a normalized one (`tests/normalize.rs`). The
+normalizer's tests find jj-shape through `$JJ_GRAPH_SHAPE` or `PATH` and
+skip the one that needs it when neither has it. jjr's planners have Hegel
+property tests (`crates/jjr/tests/normalize.rs`), and
+`crates/jj-shape/default.nix` runs every Quint model's tests, simulations
+and TLC checks.
 
 Dependencies build unoptimized and without debug info: optimized, a single
 `rustc` process for jj-lib or jj-cli took over 4 GiB. On a machine with little

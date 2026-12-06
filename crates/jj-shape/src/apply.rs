@@ -1,7 +1,7 @@
 //! Normalizing a repository: hoist, plan, run the plan on a detached chain
 //! of operations, check the result, and integrate it only if every check
-//! passes and nothing else happened meanwhile. `spec/Apply.qnt` models this
-//! protocol.
+//! passes and nothing that happened meanwhile touched what it depends on
+//! (`integrate`). `spec/Apply.qnt` models this protocol.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -12,6 +12,7 @@ use crate::commute::{Commutation, fill, same_edit};
 use crate::diff::{FileDiff, parse_git_diff, patch_signature};
 use crate::graph::{Graph, Id};
 use crate::hoist::Split;
+use crate::integrate::{Integration, integrate};
 use crate::jj::{Jj, change, changes, check_mergiraf, commit, mergiraf_resolve, toml_string};
 use crate::load::{Loaded, Scope, load, short};
 use crate::plan::{Step, plan, topological_order};
@@ -22,11 +23,43 @@ pub const SPLIT_TOOL: &str = "jj-shape-split";
 /// The environment variable that names the file holding a split's plan.
 pub const PLAN_VARIABLE: &str = "JJ_SHAPE_SPLIT_PLAN";
 
+/// The situations with no normal form jj-shape will apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RefusalKind {
+    /// Changes require each other, so no order satisfies them.
+    Cycle,
+    /// The normal form merges edits to one file that no change ever merged.
+    FirstMerge,
+    /// An anchor would gain changes, and so its files would change.
+    AnchorGrowth,
+    /// Reading the normal form back keeps finding other changes that commute.
+    Unsettled,
+}
+
+/// Why `normalize` refuses: the error it fails with, which callers (such
+/// as `jj-shape analyze`) can read back with `downcast_ref`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Refusal {
+    pub kind: RefusalKind,
+    pub message: String,
+    /// The changes it concerns.
+    pub changes: Vec<Id>,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 /// Move `split`'s part of change `v` into a new change inserted before it,
 /// on the detached chain ending at `op`, and return the new change; None
 /// when none of v moves. The part is planned from v's diff as it stands at
 /// `op`, so an earlier split of v is taken into account.
-fn split_off(
+pub fn split_off(
     jj: &Jj,
     op: &mut String,
     before: &Loaded,
@@ -175,15 +208,12 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
     // The guide's refactor precursor, then Pass 2: give each change that
     // mixes cosmetic edits with others a change of its cosmetic edits below
     // it, and each hoistable change a change of its contracts.
-    // Every operation of the detached chain, oldest first.
-    let mut chain = Vec::new();
     let mut precursors = Vec::new();
     if opts.cosmetic {
         for (v, s) in &before.symbols {
             if s.has_separable_cosmetics()
                 && let Some(twin) = split_off(jj, &mut op, &before, opts, v, Split::Cosmetic)?
             {
-                chain.push(op.clone());
                 precursors.push((v.clone(), twin));
             }
         }
@@ -194,7 +224,6 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
             if c.hoistable()
                 && let Some(twin) = split_off(jj, &mut op, &before, opts, v, Split::Contracts)?
             {
-                chain.push(op.clone());
                 hoisted.push((v.clone(), twin));
             }
         }
@@ -253,10 +282,14 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
             break;
         }
         if !seen.insert(target.parents.clone()) || seen.contains(&next.parents) {
-            bail!(
-                "the normal form does not settle: reading it back keeps finding other changes \
-                 that commute; nothing was applied"
-            );
+            return Err(Refusal {
+                kind: RefusalKind::Unsettled,
+                message: "the normal form does not settle: reading it back keeps finding other \
+                          changes that commute; nothing was applied"
+                    .into(),
+                changes: scope_ids.iter().cloned().collect(),
+            }
+            .into());
         }
         target = next;
     }
@@ -273,12 +306,22 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
                 format!("{} and {} ({})", short(x), short(y), files.join(", "))
             })
             .collect();
-        bail!(
-            "the normal form merges edits to the same file that were never merged before, which \
-             could conflict:\n  {}\nPass --allow-new-combinations to try anyway; the result is \
-             checked before anything changes.",
-            pairs.join("\n  ")
-        );
+        return Err(Refusal {
+            kind: RefusalKind::FirstMerge,
+            message: format!(
+                "the normal form merges edits to the same file that were never merged before, \
+                 which could conflict:\n  {}\nPass --allow-new-combinations to try anyway; the \
+                 result is checked before anything changes.",
+                pairs.join("\n  ")
+            ),
+            changes: combined
+                .iter()
+                .flat_map(|(x, y)| [x.clone(), y.clone()])
+                .collect::<BTreeSet<Id>>()
+                .into_iter()
+                .collect(),
+        }
+        .into());
     }
     let growth = start.graph.anchor_growth(&target);
     if !growth.is_empty() && !opts.allow_tree_changes {
@@ -299,11 +342,22 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
                 format!("{} ({what}) would gain {}", short(h), names.join(", "))
             })
             .collect();
-        bail!(
-            "normalizing would change files that must stay as they are, because changes below them use \
-             changes they do not descend from:\n  {}\nPass --allow-tree-changes to let them change.",
-            lines.join("\n  ")
-        );
+        return Err(Refusal {
+            kind: RefusalKind::AnchorGrowth,
+            message: format!(
+                "normalizing would change files that must stay as they are, because changes below \
+                 them use changes they do not descend from:\n  {}\nPass --allow-tree-changes to \
+                 let them change.",
+                lines.join("\n  ")
+            ),
+            changes: growth
+                .iter()
+                .flat_map(|(h, gained)| std::iter::once(h.clone()).chain(gained.iter().cloned()))
+                .collect::<BTreeSet<Id>>()
+                .into_iter()
+                .collect(),
+        }
+        .into());
     }
     let steps = plan(&start.graph, &target.parents);
     let mut outcome = Outcome {
@@ -325,30 +379,39 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
 
     // The last realization is the plan's: its rebases, then its merges.
     let op = realized.op;
-    chain.extend(realized.chain);
     verify(jj, &op, &outcome)?;
 
-    if jj.head_op()? != op0 {
-        bail!("the repository changed while jj-shape was planning; nothing was applied");
-    }
-    jj.integrate(&op)?;
-    // An operation that raced the head check merged with ours; if that made
-    // a change divergent, take ours back and keep theirs.
-    let after = jj.head_op()?;
-    let divergent = jj.commits(&after, &format!("({}) & divergent()", changes(&scope_ids)))?;
-    if !divergent.is_empty() {
-        for o in chain.iter().rev() {
-            jj.revert(o)?;
+    // Operations that landed while jj-shape planned (another workspace's
+    // snapshot, say) are merged with the plan when they left its cone alone;
+    // a racing one that makes the merge come out wrong has the plan taken
+    // back out, keeping its work.
+    match integrate(jj, &op0, &op)? {
+        Integration::Done { op, .. } => {
+            // This workspace's working copy may have been rewritten with the
+            // same tree; tell jj its files are current.
+            let _ = jj.update_stale();
+            outcome.integrated = Some(op);
+            Ok(outcome)
         }
-        bail!(
-            "another operation raced jj-shape's and left changes divergent; jj-shape reverted its own"
-        );
+        Integration::Stale(reasons) => bail!(
+            "the repository changed what the plan depends on while jj-shape was planning ({}); nothing was applied",
+            reasons.join("; ")
+        ),
+        Integration::Raced {
+            reasons,
+            undone: Some(_),
+        } => bail!(
+            "another operation raced jj-shape's and the merge came out wrong ({}); jj-shape took its own back out and kept the other's work",
+            reasons.join("; ")
+        ),
+        Integration::Raced {
+            reasons,
+            undone: None,
+        } => bail!(
+            "another operation raced jj-shape's and the merge came out wrong ({}); inspect `jj op log`",
+            reasons.join("; ")
+        ),
     }
-    // This workspace's working copy may have been rewritten with the same
-    // tree; tell jj its files are current.
-    let _ = jj.update_stale();
-    outcome.integrated = Some(op);
-    Ok(outcome)
 }
 
 /// The requirement cycle that stops a graph, with each requirement's reason.
@@ -374,18 +437,22 @@ fn cycle(l: &Loaded, cycle: crate::graph::RequirementCycle) -> anyhow::Error {
             format!("{} needs {}: {}", title(v), title(u), why.join("; "))
         })
         .collect();
-    anyhow::anyhow!(
-        "these changes require each other, so no order satisfies them; squash them, or split the \
-         part one needs from the other:\n  {}",
-        edges.join("\n  ")
-    )
+    Refusal {
+        kind: RefusalKind::Cycle,
+        message: format!(
+            "these changes require each other, so no order satisfies them; squash them, or split \
+             the part one needs from the other:\n  {}",
+            edges.join("\n  ")
+        ),
+        changes: cycle.members.into_iter().collect(),
+    }
+    .into()
 }
 
-/// A target made on the detached chain: the operation it ends on, the
-/// operations it added, and the changes mergiraf merged.
+/// A target made on the detached chain: the operation it ends on, and the
+/// changes mergiraf merged.
 struct Realized {
     op: String,
-    chain: Vec<String>,
     merged: BTreeSet<Id>,
 }
 
@@ -393,7 +460,6 @@ impl Realized {
     fn none(op: &str) -> Realized {
         Realized {
             op: op.to_owned(),
-            chain: Vec::new(),
             merged: BTreeSet::new(),
         }
     }
@@ -418,7 +484,6 @@ fn realize(
             args.push(node_ref(&start.graph, p));
         }
         r.op = jj.detached(&r.op, &args)?;
-        r.chain.push(r.op.clone());
     }
     if opts.scope.commutation == Commutation::Mergiraf {
         merge_structurally(jj, &mut r, before, start, target, growth)?;
@@ -466,7 +531,6 @@ fn merge_structurally(
         r.op = jj
             .detached(&r.op, &args)
             .with_context(|| format!("merging {} with mergiraf; nothing was applied", short(&v)))?;
-        r.chain.push(r.op.clone());
         r.merged.insert(v);
     }
     Ok(())

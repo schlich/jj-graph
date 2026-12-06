@@ -10,6 +10,11 @@ publish = false
 name = "jj-shape"
 path = "src/main.rs"
 
+# Its own workspace, with its own lockfile: without this table cargo looks
+# for a workspace in the directories above, and in a checkout nested inside
+# another (a jj workspace under .jj-workspaces/) it finds the outer one.
+[workspace]
+
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }

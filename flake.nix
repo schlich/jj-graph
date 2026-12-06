@@ -25,6 +25,10 @@
       # Linux only: its tests drive jj, Graphviz, and mergiraf.
       normalize = pkgs: import ./crates/jj-shape { inherit pkgs; inherit (pkgs) lib; };
       onLinux = pkgs: attrs: nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux attrs;
+      # jj-graph's normalizer runs jj-shape for the code's requirements and
+      # the DAG normal form (Linux only, as jj-shape is); without it, it
+      # runs on jjr's reading of the graph alone.
+      shapeTools = pkgs: nixpkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux (normalize pkgs).package;
     in
     {
       packages = forAllSystems (pkgs: onLinux pkgs {
@@ -43,7 +47,8 @@
           # repositories with jj (and git for the convergence scenario).
           cargoTestFlags = [ "--workspace" ];
           nativeBuildInputs = [ pkgs.makeWrapper ];
-          nativeCheckInputs = [ pkgs.jujutsu pkgs.git ];
+          # jj-shape on PATH turns on the normalizer tests that need it.
+          nativeCheckInputs = [ pkgs.jujutsu pkgs.git ] ++ shapeTools pkgs;
           # Optimized jj-lib and jj-cli take over 4 GiB per rustc process:
           # cap the jobs so a build cannot run the machine out of memory.
           preBuild = ''
@@ -52,9 +57,10 @@
           preCheck = ''
             export HOME=$TMPDIR
           '';
-          # jj-graph writes through the jj its libraries come from.
+          # jj-graph writes through the jj its libraries come from, and
+          # normalizes with the jj-shape built beside it.
           postInstall = ''
-            wrapProgram $out/bin/jj-graph --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.jujutsu ]}
+            wrapProgram $out/bin/jj-graph --prefix PATH : ${pkgs.lib.makeBinPath ([ pkgs.jujutsu ] ++ shapeTools pkgs)}
           '';
           meta = {
             description = "Touch-first web UI and MCP server for Jujutsu built around the revision graph";

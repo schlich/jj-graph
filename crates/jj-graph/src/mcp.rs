@@ -42,8 +42,31 @@ fn instructions() -> String {
 3. Read the graph each step returns. plan_undo, plan_redo and plan_discard move through or drop the plan.
 4. apply_plan makes the whole plan real. Operations other workspaces or agents ran meanwhile are kept: when they left alone what the plan depends on, jj merges them with it; when they did not, the plan is replayed on top of them first. It returns the operations undo_apply takes to undo the apply, which keeps everyone else's work too. restore_operation rewinds every workspace and is for when that is really wanted.
 
-Name changes by change id, not commit id: a change keeps its id when it is rewritten. Ids of {ID_LEN} characters as graph shows them are expanded to full ids, so a plan survives being replayed when the repository changes underneath it. Before publishing, verify_stack runs the configured build-and-test command in each revision and publish_plan says which layers of a stack can go out now."
+Name changes by change id, not commit id: a change keeps its id when it is rewritten. Ids of {ID_LEN} characters as graph shows them are expanded to full ids, so a plan survives being replayed when the repository changes underneath it. Before publishing, verify_stack runs the configured build-and-test command in each revision and publish_plan says which layers of a stack can go out now.
+
+To clean up a messy graph, normalize it one stage at a time instead of rewriting it in one go: normalize_start, then for each of the seven stages read normalize_status (or normalize_preview, which runs the stage on detached operations and checks it), and normalize_apply. Each stage leaves a valid repository, so stopping after any of them is fine. When a stage asks a question, it is a real ambiguity the person must settle: fencing or including another workspace, splitting a change, abandoning work that only looks landed, a structural change that needs the behavioral change below it. Ask the person and pass their answer to normalize_decide; never pick one yourself. normalize_skip defers a stage, normalize_back takes the last stage back out, and normalize_abort takes every stage back out; both keep everyone else's work."
     )
+}
+
+/// A normalization view (`/api/normalize*`) as text for a model to read.
+fn render_normalize(view: &Value) -> String {
+    let Some(session) = view
+        .get("session")
+        .filter(|s| !s.is_null())
+        .and_then(|s| serde_json::from_value::<jjr::normalize::NormalizeSession>(s.clone()).ok())
+    else {
+        return "No normalization is running in this workspace. normalize_start begins one.".into();
+    };
+    let proposal: Option<jjr::normalize::Proposal> = view
+        .get("proposal")
+        .filter(|p| !p.is_null())
+        .and_then(|p| serde_json::from_value(p.clone()).ok());
+    let preview: Option<jjr::normalize::Preview> = view
+        .get("preview")
+        .filter(|p| !p.is_null())
+        .and_then(|p| serde_json::from_value(p.clone()).ok());
+    let vm = jjr::ui::build_normalize_view_model(&session, proposal.as_ref(), preview.as_ref());
+    jjr::ui::render_normalize_tui(&vm)
 }
 
 /// Patterns from jjr's recipes, with the parameters each one takes (`?` marks optional ones).
@@ -666,7 +689,7 @@ fn tools() -> Vec<Tool> {
         tool(
             "diagnose",
             "Diagnose the graph",
-            "The jjr reading of the graph: its canonical shape, diagnostics with dry-runnable fixes (structural changes above behavioral ones, edited megamerges, conflicts, arms based on an old trunk, deep stacks, Git features jj ignores), suggested recipes, and a short narrated summary.".into(),
+            "The jjr reading of the graph: its canonical shape, diagnostics with dry-runnable fixes (structural changes above behavioral ones, edited megamerges, redundant merge parents, interior merges, overlapping parallel arms, uneven arm bases, undescribed changes, absorbable fixups, conflicts, arms based on an old trunk, deep stacks, Git features jj ignores), suggested recipes, and a short narrated summary.".into(),
             json!({ "type": "object", "properties": { "revset": revset, "at": at } }),
             true, false, None, true,
         ),
@@ -742,6 +765,68 @@ fn tools() -> Vec<Tool> {
             "A conventional commit title and bookmark slug for a change, from its diff (an LLM when JJR_LLM_API_KEY or OPENAI_API_KEY is set, a deterministic rule otherwise). Dry-run `describe <change> -m <title>` to use it.".into(),
             json!({ "type": "object", "properties": { "rev": str_prop("Change id, prefix or `@`. Default: the working copy."), "at": at } }),
             true, false, None, true,
+        ),
+        tool(
+            "normalize_start",
+            "Start normalizing the graph",
+            "Begin a step-by-step normalization of the mutable changes (default scope: mutable(), less other live workspaces' work, which stage 0 fences). Seven stages follow, each proposed, previewed and applied on its own: 0 preflight & fences, 1 hygiene (divergence, empties, copies of landed work), 2 megamerges and bookmark tips, 3 splits of diagnosed defects only, 4 the exact DAG normal form (jj-shape's, when installed) on a fresh trunk(), 5 formatting and the verify command, 6 descriptions and what can be published. With autoSafe, stages with nothing to settle apply on their own until the first question. Returns the first stage.".into(),
+            json!({ "type": "object", "properties": {
+                "scope": str_prop("Revset of the changes to normalize. Default: mutable()."),
+                "autoSafe": { "type": "boolean", "description": "Apply stages that ask nothing, refuse nothing and preview clean without stopping." },
+            } }),
+            false, true, Some(false), false,
+        ),
+        tool(
+            "normalize_status",
+            "Normalization status",
+            "Where the normalization stands: its progress through the seven stages, the current stage's questions (open ones need the person's answer), the actions it proposes, refusals, and the stages applied so far. Does not run the stage; normalize_preview does.".into(),
+            json!({ "type": "object", "properties": {} }),
+            true, false, None, false,
+        ),
+        tool(
+            "normalize_preview",
+            "Preview the stage",
+            "Run the current stage on detached operations, each step through the guardrails, and report what it would move, make or drop and whether its checks pass: fenced changes untouched, no new conflicts, other working copies untouched, and, for the normal form, every change on its planned parents with its own diff kept. The repository does not change.".into(),
+            json!({ "type": "object", "properties": {} }),
+            false, false, Some(true), false,
+        ),
+        tool(
+            "normalize_decide",
+            "Answer a normalization question",
+            "Record the person's answer to one of the current stage's questions (its key and one of its choices, as normalize_status lists them). Answers are kept for the whole session, across normalize_back. Only pass what the person chose.".into(),
+            json!({ "type": "object", "properties": {
+                "key": str_prop("The question's key."),
+                "choice": str_prop("The id of the chosen option."),
+            }, "required": ["key", "choice"] }),
+            false, false, Some(true), false,
+        ),
+        tool(
+            "normalize_apply",
+            "Apply the stage",
+            "Make the current stage real: proposed again on the head, previewed, and integrated beside other workspaces (replayed when another operation touched what it depends on). Refused while a question is open, something refuses, or the preview fails. With auto-safe on, later stages that ask nothing follow.".into(),
+            json!({ "type": "object", "properties": {} }),
+            false, true, Some(false), false,
+        ),
+        tool(
+            "normalize_skip",
+            "Skip the stage",
+            "Defer the current stage and go on to the next; later stages keep every invariant already locked in.".into(),
+            json!({ "type": "object", "properties": {} }),
+            false, false, Some(false), false,
+        ),
+        tool(
+            "normalize_back",
+            "Back out the last stage",
+            "Return to the last stage applied or skipped. An applied stage is taken back out by restoring the operation it was merged onto, on top of it, so every other workspace's work since stays. Answers are kept.".into(),
+            json!({ "type": "object", "properties": {} }),
+            false, true, Some(false), false,
+        ),
+        tool(
+            "normalize_abort",
+            "Abort the normalization",
+            "Take every applied stage back out, newest first, the same way normalize_back does, and end the session.".into(),
+            json!({ "type": "object", "properties": {} }),
+            false, true, Some(false), false,
         ),
         tool(
             "recipe",
@@ -1167,6 +1252,26 @@ impl McpServer {
                 "/api/jjr/suggest-name",
                 json!({ "rev": s("rev"), "at": s("at") }),
             )?)),
+            "normalize_status" | "normalize_preview" => {
+                let preview = if name == "normalize_preview" {
+                    "1"
+                } else {
+                    "0"
+                };
+                let r = self.get("/api/normalize", &[("preview", Some(preview))])?;
+                Ok(render_normalize(&r["normalize"]))
+            }
+            "normalize_start" | "normalize_decide" | "normalize_apply" | "normalize_skip"
+            | "normalize_back" | "normalize_abort" => {
+                let route = format!("/api/normalize/{}", &name["normalize_".len()..]);
+                let mut body = a.clone();
+                if !body.is_object() {
+                    body = json!({});
+                }
+                let r = self.post(&route, body)?;
+                self.remember(&r["state"]);
+                Ok(render_normalize(&r["normalize"]))
+            }
             "recipe" => {
                 let pattern = s("pattern").unwrap_or_default();
                 let Some((_, uses)) = RECIPES.iter().find(|(id, _)| *id == pattern) else {

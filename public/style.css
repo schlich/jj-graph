@@ -16,6 +16,8 @@
   --past: light-dark(#4a5fc1, #8ea2ff);
   --past-bg: light-dark(#e9edff, #12162b);
   --danger: light-dark(#c0322b, #ff7a6e);
+  --norm: light-dark(#7b3fb5, #c7a6ff);
+  --norm-ink: light-dark(#ffffff, #1d0f2e);
   --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
@@ -78,7 +80,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
   white-space: nowrap;
 }
 .top button { min-height: 36px; padding: 0 10px; }
-.top .jjr-btn { font: 600 12px var(--mono); }
+.top .jjr-btn, .top .norm-btn { font: 600 12px var(--mono); }
 .top .jjr-btn[data-status="attention"] { color: var(--dry); border-color: var(--dry); }
 .top .jjr-btn[data-status="blocked"] { color: var(--danger); border-color: var(--danger); }
 
@@ -344,6 +346,7 @@ body.history #planbar .apply { background: var(--past); color: var(--past-bg); }
 .mode[data-mode="PICK"], .mode[data-mode="DRAG"] { background: var(--accent); color: var(--accent-ink); }
 .mode[data-mode="INPUT"] { background: var(--dry); color: #1a1200; }
 .mode[data-mode="HISTORY"] { background: var(--past); color: var(--past-bg); }
+.mode[data-mode="NORMALIZE"] { background: var(--norm); color: var(--norm-ink); }
 .hints { overflow-x: auto; scrollbar-width: none; }
 .hints kbd { font: inherit; color: var(--text); font-weight: 700; }
 .hints span + span::before { content: "·"; margin: 0 7px; opacity: 0.5; }
@@ -408,6 +411,26 @@ dialog#sheet::backdrop { background: rgb(0 0 0 / 0.5); }
 .state.unknown { color: var(--muted); }
 .sev-error { color: var(--danger); }
 .sev-warning { color: var(--dry); }
+
+/* Normalize panel: the seven stages, the current stage's questions,
+   actions and preview, and the keys that step through them. */
+.form .note.warn { color: var(--danger); }
+.norm:focus { outline: none; }
+.norm .row { flex-wrap: wrap; }
+.norm kbd { font: 11px var(--mono); color: inherit; opacity: 0.7; margin-left: 6px; }
+@media (pointer: coarse) { .norm kbd { display: none; } }
+.norm label:not(.check) { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.norm .check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.norm .check input { width: auto; }
+.norm-progress { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; font: 12px var(--mono); }
+.norm-progress li { padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); }
+.norm-progress li.done { color: var(--accent); border-color: var(--accent); }
+.norm-progress li.skipped { text-decoration: line-through; }
+.norm-progress li.current { background: var(--norm); color: var(--norm-ink); border-color: transparent; font-weight: 700; }
+.norm-q { min-inline-size: 0; margin: 0; padding: 8px 10px 0; border: 1px solid var(--line); border-radius: 10px; }
+.norm-q.open { border-color: var(--danger); }
+.norm-q legend { padding: 0 4px; font-size: 14px; }
+.norm .opt.chosen { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 pre.diff { font: 12px/1.45 var(--mono); margin: 0; white-space: pre; overflow: auto; }
 pre.diff .add { color: light-dark(#17753f, #6fdc9a); }
 pre.diff .del { color: var(--danger); }

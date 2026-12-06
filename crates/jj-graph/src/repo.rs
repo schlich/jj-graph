@@ -225,6 +225,48 @@ impl RepoContext {
         self.workspace.workspace_name().as_str()
     }
 
+    /// The repository's own directory (`.jj/repo` of its first workspace),
+    /// which every workspace shares.
+    pub fn repo_path(&self) -> &Path {
+        self.workspace.repo_path()
+    }
+
+    /// Where a workspace's files are, as the workspace store records them.
+    pub fn workspace_path(&self, name: &str) -> Option<PathBuf> {
+        let name = jj_lib::ref_name::WorkspaceNameBuf::from(name);
+        self.workspace
+            .repo_loader()
+            .workspace_store()
+            .get_workspace_path(&name)
+            .ok()
+            .flatten()
+    }
+
+    /// Seconds since each workspace's newest operation, among the newest
+    /// `limit` operations from `head`.
+    pub fn workspace_idle_secs(
+        &self,
+        head: &Operation,
+        limit: usize,
+    ) -> ReadResult<std::collections::BTreeMap<String, u64>> {
+        let ops: Vec<Operation> = jj_lib::op_walk::walk_ancestors(std::slice::from_ref(head))
+            .take(limit)
+            .try_collect()
+            .block_on()
+            .map_err(e)?;
+        let now = jiff::Timestamp::now().as_millisecond();
+        let mut out = std::collections::BTreeMap::new();
+        for op in ops {
+            let meta = op.metadata();
+            if let Some(name) = &meta.workspace_name {
+                let age = (now - meta.time.end.timestamp.0).max(0) / 1000;
+                out.entry(name.as_str().to_owned())
+                    .or_insert(u64::try_from(age).unwrap_or(0));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn settings(&self) -> &UserSettings {
         self.env.settings()
     }
@@ -872,6 +914,33 @@ impl RepoContext {
             write_stat(&mut out, &files);
         }
         Ok(out)
+    }
+
+    /// A commit's patch with its context and line positions left out: the
+    /// files it touches and the lines it removes and adds, in order. A rebase
+    /// that keeps the edit keeps the signature, and the same edit landed in
+    /// another commit has it too. `None` for an empty commit.
+    pub fn patch_signature(&self, repo: &ReadonlyRepo, id: &CommitId) -> ReadResult<Option<u64>> {
+        use std::hash::Hash as _;
+        use std::hash::Hasher as _;
+        let commit = Self::commit(repo, id)?;
+        let files = self.file_diffs(repo, &commit)?;
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let mut text = String::new();
+        for f in &files {
+            f.write_git(&mut text);
+        }
+        let mut hasher = std::hash::DefaultHasher::new();
+        for line in text.lines() {
+            let edit = (line.starts_with('+') && !line.starts_with("+++"))
+                || (line.starts_with('-') && !line.starts_with("---"));
+            if edit || line.starts_with("diff --git") {
+                line.hash(&mut hasher);
+            }
+        }
+        Ok(Some(hasher.finish()))
     }
 
     /// The Git-format diff of a revision (for triage and naming).

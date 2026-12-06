@@ -1135,13 +1135,14 @@ jj new agent-a@ agent-b@ -m "local: agents megamerge"</code></pre>
           <div class="inst-head">
             <span class="inst-title">Figure 6 · 15-Scenario Eval Matrix</span>
             <div class="btn-row" id="evalFilters">
-              <button class="btn active" type="button" data-suite="All">All (15)</button>
+              <button class="btn active" type="button" data-suite="All">All (16)</button>
               <button class="btn" type="button" data-suite="Topology">Topology</button>
               <button class="btn" type="button" data-suite="Guardrails">Guardrails</button>
               <button class="btn" type="button" data-suite="SDLC">SDLC</button>
               <button class="btn" type="button" data-suite="DualTimeAxis">Time Axis</button>
               <button class="btn" type="button" data-suite="Convergence">Convergence</button>
               <button class="btn" type="button" data-suite="Publishing">Publishing</button>
+              <button class="btn" type="button" data-suite="Normalize">Normalize</button>
             </div>
           </div>
           <div class="inst-body" style="padding:0">
@@ -1470,6 +1471,7 @@ jj new agent-a@ agent-b@ -m "local: agents megamerge"</code></pre>
       { id: 'time-01', suite: 'DualTimeAxis', title: 'Surgical evolog restore preserving sibling arm', sig: 'Jev recommendRecovery -> jj restore --from', assert: 'changeBPreserved === true' },
       { id: 'conv-01', suite: 'Convergence', title: 'Post-merge convergence onto trunk()', sig: "jj git fetch + jj rebase -s 'roots(trunk()..@)' -o trunk()", assert: 'arm2RebasedOnTrunk === true' },
       { id: 'pub-01', suite: 'Publishing', title: 'Verify the stack, publish green bottom layers', sig: 'jj fix + jj run -> PublishingGate -> plan_layered_publish', assert: 'publishedRedLayers === 0' },
+      { id: 'norm-01', suite: 'Normalize', title: 'Normalize a messy repository stage by stage beside another workspace', sig: 'normalize_start -> per stage: preview on detached ops, decide, apply with cone checks', assert: 'secondPassWrites === 0' },
     ];
     const evalBody = document.getElementById('evalBody');
     function renderEvals(suite) {

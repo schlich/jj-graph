@@ -5,8 +5,10 @@
 
 pub mod core;
 pub mod gui;
+pub mod normalize;
 pub mod tui;
 
 pub use self::core::*;
 pub use self::gui::*;
+pub use self::normalize::*;
 pub use self::tui::*;

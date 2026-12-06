@@ -139,6 +139,14 @@ impl Jj {
         Ok(String::from_utf8(self.run(c, &args.join(" "))?.stdout)?)
     }
 
+    /// Run a read-only command at the repository's head, without touching
+    /// the working copy, and return its output.
+    pub fn read_head(&self, args: &[&str]) -> Result<String> {
+        let mut c = self.command(None);
+        c.args(args);
+        Ok(String::from_utf8(self.run(c, &args.join(" "))?.stdout)?)
+    }
+
     /// Snapshot the working copy, so the head operation has its edits.
     pub fn snapshot(&self) -> Result<()> {
         let mut c = self.base();
@@ -181,13 +189,6 @@ impl Jj {
         let mut c = self.command(None);
         c.args(["op", "integrate", op]);
         self.run(c, "op integrate").map(|_| ())
-    }
-
-    /// Revert one operation with a new one, keeping any made since.
-    pub fn revert(&self, op: &str) -> Result<()> {
-        let mut c = self.command(None);
-        c.args(["op", "revert", op]);
-        self.run(c, "op revert").map(|_| ())
     }
 
     /// Update this workspace's files after its working-copy commit was

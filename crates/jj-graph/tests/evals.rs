@@ -974,3 +974,188 @@ fn pub_01_verify_the_stack_publish_green_bottom_layers_and_keep_the_rest_local()
     assert_eq!(ok["result"]["changed"], true);
     assert_eq!(ok["result"]["warnings"], json!([]));
 }
+
+/// A directory removed when the scenario ends, however it ends.
+struct Cleanup(PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn normalize(app: &RefCell<App>, route: &str, body: Value) -> Result<Value, String> {
+    post(
+        &mut app.borrow_mut(),
+        &format!("/api/normalize/{route}"),
+        body,
+    )
+    .map(|r| r["normalize"].clone())
+}
+
+/// The answer a careful person gives: fix what is plainly broken, keep what
+/// might be intended, fence other people's work.
+fn careful(options: &[String]) -> String {
+    for preferred in ["fix", "use", "rebase", "intentional", "keep", "fence"] {
+        if let Some(o) = options.iter().find(|o| *o == preferred) {
+            return o.clone();
+        }
+    }
+    options
+        .iter()
+        .find(|o| o.starts_with("keep:"))
+        .cloned()
+        .unwrap_or_else(|| options[0].clone())
+}
+
+/// One whole normalization: start, then answer every open question
+/// carefully and apply each stage, skipping one that refuses.
+fn normalize_all(app: &RefCell<App>) -> Value {
+    let mut v = normalize(app, "start", json!({})).unwrap();
+    for _ in 0..30 {
+        if v["session"]["status"] != "active" {
+            break;
+        }
+        let open: Vec<(String, Vec<String>)> = v["proposal"]["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|q| q["answer"].is_null() && q["default"].is_null())
+            .map(|q| {
+                let options = q["options"].as_array().unwrap();
+                (
+                    s(&q["key"]).to_owned(),
+                    options.iter().map(|o| s(&o["id"]).to_owned()).collect(),
+                )
+            })
+            .collect();
+        for (key, options) in open {
+            normalize(
+                app,
+                "decide",
+                json!({ "key": key, "choice": careful(&options) }),
+            )
+            .unwrap();
+        }
+        v = normalize(app, "apply", json!({}))
+            .or_else(|_| normalize(app, "skip", json!({})))
+            .unwrap();
+    }
+    v
+}
+
+#[test]
+fn norm_01_normalize_a_messy_repository_stage_by_stage_beside_another_workspace() {
+    let repo = EvalRepo::plain();
+    // trunk() is main, and jj-shape is off: the grade is jjr's own reading.
+    repo.jj(&[
+        "config",
+        "set",
+        "--repo",
+        "revset-aliases.\"trunk()\"",
+        "main",
+    ]);
+    repo.jj(&["config", "set", "--repo", "jjr.shape-command", "none"]);
+    // Faults: a megamerge that edits a line its parser arm owns, a stray
+    // empty change, an undescribed change with work, and another workspace
+    // holding an edit no one has snapshotted.
+    repo.jj(&["new", "main", "-m", "feat: parser"]);
+    repo.write("src/parser.rs", "pub fn parse() -> u8 {\n    1\n}\n");
+    repo.write("tests/parser.rs", "#[test]\nfn parses() {}\n");
+    let parser = repo.change("@");
+    repo.jj(&["new", "main", "-m", "feat: docs"]);
+    repo.write("docs/guide.md", "# Guide\n");
+    let docs = repo.change("@");
+    repo.jj(&["new", "--no-edit", "main"]);
+    repo.jj(&["new", "main"]);
+    repo.write("src/util.rs", "pub fn util() {}\n");
+    repo.jj(&["new", &parser, &docs, "-m", "local: megamerge"]);
+    repo.write("src/parser.rs", "pub fn parse() -> u8 {\n    2\n}\n");
+    repo.jj(&["new"]);
+    let agent = Cleanup(repo.root.with_extension("agent"));
+    repo.jj(&[
+        "workspace",
+        "add",
+        "--name",
+        "agent",
+        "-r",
+        "main",
+        agent.0.to_str().unwrap(),
+    ]);
+    std::fs::write(agent.0.join("draft.txt"), "not snapshotted yet\n").unwrap();
+    let ids = |revset: &str| {
+        repo.jj(&[
+            "log",
+            "--no-graph",
+            "-r",
+            revset,
+            "-T",
+            "change_id ++ \" \" ++ commit_id ++ \"\\n\"",
+        ])
+    };
+    let count = |revset: &str| ids(revset).lines().count();
+    let immutable = ids("immutable()");
+    let agent_wc = ids("agent@");
+    assert_eq!(
+        count("(mutable() & empty() & description(exact:\"\")) ~ working_copies() ~ merges()"),
+        1
+    );
+
+    let app = RefCell::new(repo.app(None));
+    let done = normalize_all(&app);
+    assert_eq!(done["session"]["status"], "finished", "{done}");
+
+    assert_eq!(count("divergent()"), 0);
+    assert_eq!(count("conflicts()"), 0);
+    assert_eq!(
+        count("(mutable() & empty() & description(exact:\"\")) ~ working_copies() ~ merges()"),
+        0,
+        "the stray change is gone"
+    );
+    assert_eq!(
+        count("(mutable() ~ empty() ~ working_copies()) & description(exact:\"\")"),
+        0,
+        "every change with work is described"
+    );
+    let megamerge = repo.jj(&[
+        "diff",
+        "--summary",
+        "-r",
+        "description(substring:\"local: megamerge\")",
+    ]);
+    assert!(
+        megamerge.trim().is_empty(),
+        "the megamerge holds no edits: {megamerge}"
+    );
+    assert!(
+        repo.jj(&["file", "show", "-r", &parser, "src/parser.rs"])
+            .contains('2'),
+        "its edit went to the parser arm"
+    );
+    assert_eq!(
+        ids("immutable()"),
+        immutable,
+        "immutable() is byte-identical"
+    );
+    assert_eq!(
+        ids("agent@"),
+        agent_wc,
+        "the other workspace's change is fenced"
+    );
+    assert_eq!(
+        std::fs::read_to_string(agent.0.join("draft.txt")).unwrap(),
+        "not snapshotted yet\n"
+    );
+
+    // A second pass finds nothing to write.
+    let mutable = ids("mutable()");
+    let again = normalize_all(&app);
+    for c in again["session"]["checkpoints"].as_array().unwrap() {
+        assert_eq!(
+            c["integratedOp"], c["beforeOp"],
+            "stage {} wrote again",
+            c["stage"]
+        );
+    }
+    assert_eq!(ids("mutable()"), mutable);
+}

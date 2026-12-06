@@ -14,3 +14,8 @@ thiserror.workspace = true
 ureq.workspace = true
 regex.workspace = true
 indexmap.workspace = true
+
+[dev-dependencies]
+# Property tests. The static engine links Hegel's engine as an ordinary
+# dependency, so they build offline inside the Nix sandbox, as jj-shape's do.
+hegeltest = { version = "0.50.2", features = ["static-engine"] }

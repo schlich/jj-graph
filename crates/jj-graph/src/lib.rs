@@ -18,6 +18,7 @@ pub mod jj;
 pub mod mcp;
 pub mod repo;
 pub mod server;
+pub mod shape;
 
 /// The jj release whose libraries jj-graph is built on; the `jj` it drives
 /// for writes should match it.

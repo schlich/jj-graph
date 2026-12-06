@@ -34,7 +34,7 @@ jjr is validated with a **4-Tier Agentic Eval Harness** executed inside ephemera
 
 ---
 
-## 3. Eval Suites (15 Scenarios in `evals/scenarios.json`)
+## 3. Eval Suites (16 Scenarios in `evals/scenarios.json`)
 
 | Suite | Scenarios | Primary Invariant Tested |
 | :--- | :--- | :--- |
@@ -43,6 +43,7 @@ jjr is validated with a **4-Tier Agentic Eval Harness** executed inside ephemera
 | **C. SDLC & Graph Surgery** | `sdlc-01` *Tidy First?* structural below behavioral<br>`sdlc-02` TDD Red-Test from the evolog + `jj run`<br>`sdlc-03` Branch by Abstraction 5-step swap<br>`sdlc-04` `jj absorb` out of a polluted megamerge | Every publishable intermediate revision builds and passes tests |
 | **D. Dual Time-Axis & Convergence** | `time-01` Surgical `evolog` vs repo-wide `op restore`<br>`conv-01` Post-merge convergence to `trunk()` | Single-change restore preserves sibling arms; clean post-merge loop |
 | **E. Publishing** | `pub-01` Verify a stack (`jj fix` + `jj run`), publish green bottom layers | Nothing red, unformatted, or unverified is bookmarked or pushed |
+| **F. Normalize** | `norm-01` A messy repository normalized stage by stage beside another workspace | Each stage leaves a valid repository; fenced work and unsnapshotted edits are untouched; normalizing again writes nothing |
 
 ---
 

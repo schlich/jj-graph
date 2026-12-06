@@ -75,6 +75,8 @@ use crate::jj::JjRun;
 use crate::repo::OpEntry;
 use crate::repo::RepoContext;
 
+mod normalize;
+
 pub const MAX_NODES: usize = 400;
 /// How many times apply replays a plan whose cone keeps moving before it
 /// gives up.
@@ -405,6 +407,10 @@ pub struct App {
     runner: JjrRunner,
     /// The applies this engine made, oldest first, for undo.
     applied: Vec<Integrated>,
+    /// What normalization stages read, by operation, stage and scope.
+    facts_cache: Cache<jjr::normalize::Facts>,
+    /// Normalization stages run on detached operations, by base and actions.
+    preview_cache: Cache<jjr::normalize::Preview>,
 }
 
 impl App {
@@ -431,6 +437,8 @@ impl App {
             narrator,
             runner,
             applied: Vec::new(),
+            facts_cache: Cache::new(8),
+            preview_cache: Cache::new(8),
         }
     }
 
@@ -1009,6 +1017,13 @@ impl App {
             .filter(|r| !r.is_empty())
             .unwrap_or("trunk()..@")
             .to_owned();
+        self.verify_at(s, &op, &range)
+    }
+
+    /// Verify the mutable revisions of `range` as they stand at `op`.
+    fn verify_at(&mut self, s: &Session, op: &str, range: &str) -> AppResult<StackVerification> {
+        let op = op.to_owned();
+        let range = range.to_owned();
         let revs = format!("({range}) & mutable()");
         let command = self.verify_command_for(s);
         let repo = s.repo(&op)?;
@@ -1458,6 +1473,10 @@ impl App {
                         json!({ "preflight": graph.preflight, "diagnostics": graph.preflight_diagnostics() }),
                     );
                 }
+                "/api/normalize" => {
+                    let view = self.normalize_status(&s, q("preview") == Some("1"))?;
+                    return Ok(json!({ "normalize": view }));
+                }
                 "/api/jjr/ui" => {
                     let (graph, _) = self.current_graph(&s, revset, q("at"))?;
                     let vm = jjr::ui::build_dag_graph_view_model(&graph, q("selected"));
@@ -1506,6 +1525,33 @@ impl App {
             "/api/apply" => {
                 let result = self.apply(&s)?;
                 Ok(json!({ "result": result, "state": self.state_in(&s, revset, None)? }))
+            }
+            "/api/normalize/start"
+            | "/api/normalize/decide"
+            | "/api/normalize/apply"
+            | "/api/normalize/skip"
+            | "/api/normalize/back"
+            | "/api/normalize/abort" => {
+                let view = match route {
+                    "/api/normalize/start" => self.normalize_start(
+                        &s,
+                        body_str(body, "scope"),
+                        field("autoSafe").and_then(Value::as_bool).unwrap_or(false),
+                    )?,
+                    "/api/normalize/decide" => {
+                        let (Some(key), Some(choice)) =
+                            (body_str(body, "key"), body_str(body, "choice"))
+                        else {
+                            return Err(AppError::bad("Expected a question key and a choice."));
+                        };
+                        self.normalize_decide(&s, key, choice)?
+                    }
+                    "/api/normalize/apply" => self.normalize_apply(&s)?,
+                    "/api/normalize/skip" => self.normalize_skip(&s)?,
+                    "/api/normalize/back" => self.normalize_back(&s)?,
+                    _ => self.normalize_abort(&s)?,
+                };
+                Ok(json!({ "normalize": view, "state": self.state_in(&s, revset, None)? }))
             }
             "/api/undo-apply" => {
                 let result = self.undo_apply(&s, body_str(body, "op"), body_str(body, "before"))?;
