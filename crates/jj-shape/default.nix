@@ -44,6 +44,22 @@ let
       "WitnessNeverMergesBesideUnrelated"
       "WitnessNeverUndoesOverRelatedWork"
     ];
+    "SessionWide Session.qnt" = [
+      "WitnessNeverAppliesAll"
+      "WitnessNeverGoesBack"
+      "WitnessNeverAbortsWork"
+      "WitnessNeverRefusesCoupling"
+      "WitnessAutoNeverPauses"
+      "WitnessForeignNeverOutlivesUndo"
+      "WitnessNeverSplits"
+      "WitnessNeverSeams"
+      "WitnessNeverReclassifies"
+      "WitnessNeverPins"
+      "WitnessNeverSkipsAhead"
+      "WitnessNeverAbandons"
+      "WitnessNeverProtectsUnsnapshotted"
+      "WitnessNeverOptsIntoConflicts"
+    ];
   };
   witnessChecks = lib.concatStrings (
     lib.mapAttrsToList (
@@ -122,8 +138,8 @@ in
   };
 
   # The specifications' tests, a simulation of every invariant, the
-  # witnesses, and TLC's exhaustive check of the apply protocol and the
-  # skeleton.
+  # witnesses, and TLC's exhaustive check of the apply protocol, the
+  # skeleton, and a bounded normalization session (about two minutes).
   model =
     pkgs.runCommand "jj-shape-model"
       {
@@ -136,9 +152,11 @@ in
         cp "$src"/spec/*.qnt .
         quint test --main=NormalizeExamples Normalize.qnt
         quint test --main=SkeletonExamples Skeleton.qnt
+        quint test --main=SessionExamples Session.qnt
         ${witnessChecks}
         quint verify --backend=tlc --main=ApplyBounded --invariant=Invariants --temporal=Settles Apply.qnt
         quint verify --backend=tlc --main=SkeletonSmall --invariant=Invariants Skeleton.qnt
+        quint verify --backend=tlc --main=SessionBounded --invariant=Invariants Session.qnt
         touch "$out"
       '';
 

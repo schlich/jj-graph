@@ -301,11 +301,16 @@ safe and makes it less parallel. Other files only count by path.
   `tests/gherkin_examples.rs`: diffs against jj's own output, definitions,
   diagrams, features, skeletons, and merge leaks.
 - `spec/*.qnt`: `quint test` runs the examples; the flake check simulates
-  `NormalizeWide`, `SkeletonWide`, and `ApplyWide`, requires every
-  `Witness*` to be violated (so no invariant passes vacuously), and model
-  checks `Apply` (with liveness) and `Skeleton` with TLC. TLC over every
-  graph of `NormalizeTiny` takes about twelve minutes and runs as a remote
-  check.
+  `NormalizeWide`, `SkeletonWide`, `ApplyWide`, and `SessionWide`, requires
+  every `Witness*` to be violated (so no invariant passes vacuously), and
+  model checks `Apply` (with liveness), `Skeleton`, and `SessionBounded` with
+  TLC. TLC over every graph of `NormalizeTiny` takes about twelve minutes and
+  runs as a remote check.
+- `spec/Session.qnt`: jj-graph's step-by-step normalization as a state
+  machine: seven stages that each lock in an invariant the later ones keep,
+  decisions that outlive `back`, `back` and `abort` that take out only the
+  session's own operations, fences no stage rewrites, splits only where
+  confirmed and never merged back, and no silent relabelling.
 - `tests/integrate.rs`: the integration protocol in real repositories: an
   unrelated operation in another workspace is merged with the plan, one
   inside the cone stops it, and a racing rewrite of the same change is taken
