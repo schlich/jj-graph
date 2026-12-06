@@ -16,6 +16,8 @@ jj-shape symbols -r 'trunk()..@'     # what each change defines and references
 jj-shape shapes -- cargo check       # boundary shapes; run a check in each affected change's tree
 jj-shape shapes --every -- cargo test  # run it in every change (the guide's atomicity)
 jj-shape skeleton design.dot features/*.feature  # a ghost graph from a Graphviz diagram and Gherkin specs
+jj-shape analyze -r 'mutable()'      # everything above as JSON, for jj-graph's normalizer
+jj-shape split --at-op OP --change ID --part contracts  # one split, on a detached operation
 ```
 
 Use `-R DIR` to open a different workspace. The analysis commands that accept
@@ -190,6 +192,37 @@ it makes, `trunk()`, and the bookmarks on any of them or that it moves.
   merge, which keeps its work. Reverting the plan's own operations with
   `jj op revert`, as jj-shape once did, can leave the change divergent.
 
+## For other programs: `analyze` and `split`
+
+jj-graph's steppable normalizer (the repository's README) takes the code's
+requirements, the normal form and the splits from jj-shape, but neither
+links the other: jj-shape keeps its own build and jj-graph runs it.
+
+`jj-shape analyze [-r REVSET] [--mergiraf] [--allow-new-combinations]
+[--allow-tree-changes]` prints one JSON document and changes nothing. Its
+`format` is `jj-shape.analysis/1`; jjr's reader (`crates/jjr/src/shape.rs`)
+refuses any other, so a change to the fields below is a new format.
+
+| Field | Holds |
+| --- | --- |
+| `op`, `scope` | The operation read and the revset given |
+| `changes` | Each change in scope: `change`, `commit`, `title`, `parents`, `anchor` (why its tree must stay, or null), `files`, `defines`, `contracts`, `references`, `cosmetic` (a `--cosmetic` split would move something), `hoistable` (a `--hoist` split would) |
+| `bases` | The commits below the scope it was built on |
+| `requirements` | `{lower, upper, reasons}`: `upper` requires `lower`, and why |
+| `target` | Each change's parents in the normal form, or null when there is none |
+| `steps`, `commands` | The rebases that reach it, as data and as `jj rebase` lines |
+| `refusal` | Null, or why there is no normal form to apply: `{kind, message, changes}` with `kind` one of `cycle`, `first-merge`, `anchor-growth`, `unsettled` |
+
+A refusal is part of the answer, not a failure: `analyze` still exits 0 and
+lists the changes and requirements, so the caller can say what to do.
+
+`jj-shape split --at-op OP --change ID --part cosmetic|contracts` runs one
+split, the same `jj squash --from v --insert-before v` the next section
+describes, on a detached operation after `OP`, and prints
+`{"op": ..., "precursor": ...}`: the new operation and the new change below
+`ID`, or nulls when nothing of it moves. Nothing is integrated; the caller
+checks the chain and integrates it.
+
 ## Splitting changes: precursors and contracts
 
 Both splits run `jj squash --from v --insert-before v` with jj-shape as the
@@ -306,6 +339,9 @@ safe and makes it less parallel. Other files only count by path.
   checks `Apply` (with liveness) and `Skeleton` with TLC. TLC over every
   graph of `NormalizeTiny` takes about twelve minutes and runs as a remote
   check.
+- `tests/analyze.rs`: `analyze`'s JSON (requirements, steps, a cycle as a
+  refusal) and `split` on a detached operation, which leaves the change its
+  id and tree.
 - `tests/integrate.rs`: the integration protocol in real repositories: an
   unrelated operation in another workspace is merged with the plan, one
   inside the cone stops it, and a racing rewrite of the same change is taken

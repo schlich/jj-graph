@@ -23,11 +23,43 @@ pub const SPLIT_TOOL: &str = "jj-shape-split";
 /// The environment variable that names the file holding a split's plan.
 pub const PLAN_VARIABLE: &str = "JJ_SHAPE_SPLIT_PLAN";
 
+/// The situations with no normal form jj-shape will apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RefusalKind {
+    /// Changes require each other, so no order satisfies them.
+    Cycle,
+    /// The normal form merges edits to one file that no change ever merged.
+    FirstMerge,
+    /// An anchor would gain changes, and so its files would change.
+    AnchorGrowth,
+    /// Reading the normal form back keeps finding other changes that commute.
+    Unsettled,
+}
+
+/// Why `normalize` refuses: the error it fails with, which callers (such
+/// as `jj-shape analyze`) can read back with `downcast_ref`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Refusal {
+    pub kind: RefusalKind,
+    pub message: String,
+    /// The changes it concerns.
+    pub changes: Vec<Id>,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 /// Move `split`'s part of change `v` into a new change inserted before it,
 /// on the detached chain ending at `op`, and return the new change; None
 /// when none of v moves. The part is planned from v's diff as it stands at
 /// `op`, so an earlier split of v is taken into account.
-fn split_off(
+pub fn split_off(
     jj: &Jj,
     op: &mut String,
     before: &Loaded,
@@ -250,10 +282,14 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
             break;
         }
         if !seen.insert(target.parents.clone()) || seen.contains(&next.parents) {
-            bail!(
-                "the normal form does not settle: reading it back keeps finding other changes \
-                 that commute; nothing was applied"
-            );
+            return Err(Refusal {
+                kind: RefusalKind::Unsettled,
+                message: "the normal form does not settle: reading it back keeps finding other \
+                          changes that commute; nothing was applied"
+                    .into(),
+                changes: scope_ids.iter().cloned().collect(),
+            }
+            .into());
         }
         target = next;
     }
@@ -270,12 +306,22 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
                 format!("{} and {} ({})", short(x), short(y), files.join(", "))
             })
             .collect();
-        bail!(
-            "the normal form merges edits to the same file that were never merged before, which \
-             could conflict:\n  {}\nPass --allow-new-combinations to try anyway; the result is \
-             checked before anything changes.",
-            pairs.join("\n  ")
-        );
+        return Err(Refusal {
+            kind: RefusalKind::FirstMerge,
+            message: format!(
+                "the normal form merges edits to the same file that were never merged before, \
+                 which could conflict:\n  {}\nPass --allow-new-combinations to try anyway; the \
+                 result is checked before anything changes.",
+                pairs.join("\n  ")
+            ),
+            changes: combined
+                .iter()
+                .flat_map(|(x, y)| [x.clone(), y.clone()])
+                .collect::<BTreeSet<Id>>()
+                .into_iter()
+                .collect(),
+        }
+        .into());
     }
     let growth = start.graph.anchor_growth(&target);
     if !growth.is_empty() && !opts.allow_tree_changes {
@@ -296,11 +342,22 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
                 format!("{} ({what}) would gain {}", short(h), names.join(", "))
             })
             .collect();
-        bail!(
-            "normalizing would change files that must stay as they are, because changes below them use \
-             changes they do not descend from:\n  {}\nPass --allow-tree-changes to let them change.",
-            lines.join("\n  ")
-        );
+        return Err(Refusal {
+            kind: RefusalKind::AnchorGrowth,
+            message: format!(
+                "normalizing would change files that must stay as they are, because changes below \
+                 them use changes they do not descend from:\n  {}\nPass --allow-tree-changes to \
+                 let them change.",
+                lines.join("\n  ")
+            ),
+            changes: growth
+                .iter()
+                .flat_map(|(h, gained)| std::iter::once(h.clone()).chain(gained.iter().cloned()))
+                .collect::<BTreeSet<Id>>()
+                .into_iter()
+                .collect(),
+        }
+        .into());
     }
     let steps = plan(&start.graph, &target.parents);
     let mut outcome = Outcome {
@@ -380,11 +437,16 @@ fn cycle(l: &Loaded, cycle: crate::graph::RequirementCycle) -> anyhow::Error {
             format!("{} needs {}: {}", title(v), title(u), why.join("; "))
         })
         .collect();
-    anyhow::anyhow!(
-        "these changes require each other, so no order satisfies them; squash them, or split the \
-         part one needs from the other:\n  {}",
-        edges.join("\n  ")
-    )
+    Refusal {
+        kind: RefusalKind::Cycle,
+        message: format!(
+            "these changes require each other, so no order satisfies them; squash them, or split \
+             the part one needs from the other:\n  {}",
+            edges.join("\n  ")
+        ),
+        changes: cycle.members.into_iter().collect(),
+    }
+    .into()
 }
 
 /// A target made on the detached chain: the operation it ends on, and the

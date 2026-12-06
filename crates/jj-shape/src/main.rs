@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
-use jj_shape::apply::{Options, Outcome, command_line, normalize};
+use jj_shape::apply::{Options, Outcome, Refusal, command_line, normalize, split_off};
 use jj_shape::checks::{mutated_contracts, run_at};
 use jj_shape::commute::{Commutation, How};
 use jj_shape::graph::{Check, Id};
@@ -97,6 +97,26 @@ struct NormalizeArgs {
     allow_tree_changes: bool,
 }
 
+#[derive(Args, Clone)]
+struct AnalyzeArgs {
+    /// The changes to analyze.
+    #[arg(short = 'r', long = "revisions", default_value = "trunk()..@")]
+    revisions: String,
+    /// More changes whose trees must not change, beyond working copies and
+    /// changes with children outside the scope.
+    #[arg(long)]
+    anchor: Option<String>,
+    #[command(flatten)]
+    commute: CommuteArgs,
+    /// Plan the normal form even where it merges edits to one file that
+    /// were never merged.
+    #[arg(long)]
+    allow_new_combinations: bool,
+    /// Plan the normal form even where an anchor gains changes.
+    #[arg(long)]
+    allow_tree_changes: bool,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Report how far the changes are from their normal form. Exits 1 when
@@ -106,6 +126,28 @@ enum Cmd {
     Plan(NormalizeArgs),
     /// Rewrite the changes into their normal form, as one operation.
     Normalize(NormalizeArgs),
+    /// Print, as JSON, everything a normalizer needs: each change in scope
+    /// with what it defines and uses, the requirements between them, the
+    /// normal form and the rebases that reach it, or why there is none
+    /// (`jj-shape.analysis/1`, which jj-graph's steppable normalizer
+    /// reads). Change nothing.
+    Analyze(AnalyzeArgs),
+    /// Move one part of a change (`cosmetic` or `contracts`) into a new
+    /// change before it, on a detached operation after `--at-op`, and print
+    /// `{"op": ..., "precursor": ...}` as JSON (nulls when nothing of the
+    /// change moves). Nothing is integrated.
+    Split {
+        /// The operation to split on.
+        #[arg(long)]
+        at_op: String,
+        /// The change to split, by change ID.
+        #[arg(long)]
+        change: String,
+        /// `cosmetic` (formatting- and comment-only edits) or `contracts`
+        /// (new contracts).
+        #[arg(long)]
+        part: String,
+    },
     /// Show what each change defines and references.
     Symbols(ScopeArgs),
     /// Show boundary shapes, merges that use their branches' private
@@ -437,6 +479,200 @@ fn run_normalize(jj: &Jj, a: &NormalizeArgs, apply: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The format `analyze` writes; jjr's reader (`jjr::shape`) checks it.
+const ANALYSIS_FORMAT: &str = "jj-shape.analysis/1";
+
+#[derive(Serialize)]
+struct AnalysisChange {
+    change: Id,
+    commit: String,
+    title: String,
+    parents: Vec<Id>,
+    anchor: Option<String>,
+    files: Vec<String>,
+    defines: Vec<String>,
+    contracts: Vec<String>,
+    references: Vec<String>,
+    cosmetic: bool,
+    hoistable: bool,
+}
+
+#[derive(Serialize)]
+struct AnalysisRequirement {
+    lower: Id,
+    upper: Id,
+    reasons: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct AnalysisStep {
+    change: Id,
+    onto: Vec<Id>,
+}
+
+#[derive(Serialize)]
+struct AnalysisJson<'a> {
+    format: &'static str,
+    op: &'a str,
+    scope: &'a str,
+    changes: Vec<AnalysisChange>,
+    bases: Vec<&'a Id>,
+    requirements: Vec<AnalysisRequirement>,
+    target: Option<&'a BTreeMap<Id, BTreeSet<Id>>>,
+    steps: Vec<AnalysisStep>,
+    commands: Vec<String>,
+    refusal: Option<&'a Refusal>,
+}
+
+fn analysis_changes(l: &Loaded) -> Vec<AnalysisChange> {
+    let list = |s: &BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>();
+    l.graph
+        .parents
+        .iter()
+        .map(|(v, parents)| {
+            let info = &l.graph.info[v];
+            AnalysisChange {
+                change: v.clone(),
+                commit: l.commit_id(v).to_owned(),
+                title: title(l, v),
+                parents: parents.iter().cloned().collect(),
+                anchor: l.anchors.get(v).cloned(),
+                files: list(&info.files),
+                defines: list(&info.defs),
+                contracts: list(&info.contracts),
+                references: list(&info.refs),
+                cosmetic: l
+                    .symbols
+                    .get(v)
+                    .is_some_and(|s| s.has_separable_cosmetics()),
+                hoistable: info.hoistable(),
+            }
+        })
+        .collect()
+}
+
+fn analysis_requirements(l: &Loaded) -> Vec<AnalysisRequirement> {
+    let a = l.graph.ancestry();
+    l.graph
+        .requirements_with(&a)
+        .into_iter()
+        .map(|(u, v)| AnalysisRequirement {
+            reasons: l
+                .graph
+                .reasons(&a, &u, &v)
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            lower: u,
+            upper: v,
+        })
+        .collect()
+}
+
+fn analyze(jj: &Jj, a: &AnalyzeArgs) -> Result<ExitCode> {
+    let opts = Options {
+        scope: Scope {
+            revset: a.revisions.clone(),
+            anchors: a.anchor.clone(),
+            allow_conflicts: false,
+            commutation: a.commute.commutation(),
+        },
+        cosmetic: false,
+        hoist: false,
+        editor: std::env::current_exe().context("finding jj-shape's own path")?,
+        allow_new_combinations: a.allow_new_combinations,
+        allow_tree_changes: a.allow_tree_changes,
+        apply: false,
+    };
+    match normalize(jj, &opts) {
+        Ok(o) => print_json(&AnalysisJson {
+            format: ANALYSIS_FORMAT,
+            op: &o.start.op,
+            scope: &a.revisions,
+            changes: analysis_changes(&o.start),
+            bases: o.start.graph.bases.iter().collect(),
+            requirements: analysis_requirements(&o.start),
+            target: Some(&o.target.parents),
+            steps: o
+                .steps
+                .iter()
+                .map(|s| AnalysisStep {
+                    change: s.change.clone(),
+                    onto: s.onto.iter().cloned().collect(),
+                })
+                .collect(),
+            commands: o
+                .steps
+                .iter()
+                .map(|s| command_line(&o.start.graph, s))
+                .collect(),
+            refusal: None,
+        })?,
+        Err(err) => {
+            // A refusal is an answer, not a failure: report the graph it
+            // was read from, and why it has no normal form to apply.
+            let Some(refusal) = err.downcast_ref::<Refusal>() else {
+                return Err(err);
+            };
+            let op = jj.head_op()?;
+            let l = load(jj, &op, &opts.scope)?;
+            print_json(&AnalysisJson {
+                format: ANALYSIS_FORMAT,
+                op: &l.op,
+                scope: &a.revisions,
+                changes: analysis_changes(&l),
+                bases: l.graph.bases.iter().collect(),
+                requirements: analysis_requirements(&l),
+                target: None,
+                steps: Vec::new(),
+                commands: Vec::new(),
+                refusal: Some(refusal),
+            })?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Serialize)]
+struct SplitJson {
+    op: Option<String>,
+    precursor: Option<Id>,
+}
+
+fn split(jj: &Jj, at_op: &str, change_id: &str, part: &str) -> Result<ExitCode> {
+    let part = match part {
+        "cosmetic" => hoist::Split::Cosmetic,
+        "contracts" => hoist::Split::Contracts,
+        other => anyhow::bail!("a split moves `cosmetic` or `contracts`, not {other:?}"),
+    };
+    let scope = Scope {
+        revset: jj_shape::jj::change(change_id),
+        anchors: None,
+        allow_conflicts: false,
+        commutation: Commutation::Off,
+    };
+    let before = load(jj, at_op, &scope)?;
+    let Some(v) = before.graph.parents.keys().next().cloned() else {
+        anyhow::bail!("{change_id} is not a change at operation {at_op}");
+    };
+    let opts = Options {
+        scope,
+        cosmetic: false,
+        hoist: false,
+        editor: std::env::current_exe().context("finding jj-shape's own path")?,
+        allow_new_combinations: false,
+        allow_tree_changes: false,
+        apply: false,
+    };
+    let mut op = at_op.to_owned();
+    let precursor = split_off(jj, &mut op, &before, &opts, &v, part)?;
+    print_json(&SplitJson {
+        op: precursor.as_ref().map(|_| op.clone()),
+        precursor,
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
 #[derive(Serialize)]
 struct SymbolsJson<'a> {
     change: &'a Id,
@@ -699,6 +935,12 @@ fn main() -> ExitCode {
             Cmd::Check(a) => check(&jj, a),
             Cmd::Plan(a) => run_normalize(&jj, a, false),
             Cmd::Normalize(a) => run_normalize(&jj, a, true),
+            Cmd::Analyze(a) => analyze(&jj, a),
+            Cmd::Split {
+                at_op,
+                change,
+                part,
+            } => split(&jj, at_op, change, part),
             Cmd::Symbols(a) => symbols(&jj, a),
             Cmd::Shapes {
                 scope,
