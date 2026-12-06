@@ -292,7 +292,7 @@ impl RepoContext {
         .map_err(e)
     }
 
-    fn evaluate_expr(
+    pub(crate) fn evaluate_expr(
         &self,
         repo: &ReadonlyRepo,
         expression: &Arc<UserRevsetExpression>,
@@ -338,8 +338,101 @@ impl RepoContext {
         expression.evaluate(repo).map_err(e)
     }
 
-    fn commit(repo: &ReadonlyRepo, id: &CommitId) -> ReadResult<Commit> {
+    pub(crate) fn commit(repo: &ReadonlyRepo, id: &CommitId) -> ReadResult<Commit> {
         repo.store().get_commit_async(id).block_on().map_err(e)
+    }
+
+    /// Commit ids of an expression at `repo`, newest first.
+    pub(crate) fn expression_commit_ids(
+        &self,
+        repo: &ReadonlyRepo,
+        expression: &Arc<UserRevsetExpression>,
+    ) -> ReadResult<Vec<CommitId>> {
+        Self::commit_ids(self.evaluate_expr(repo, expression)?.as_ref(), None)
+    }
+
+    /// The commits visible at `from` but not at `to`, and the commits
+    /// visible at `to` but not at `from`. `to` must come after `from` in the
+    /// operation log, so that its index holds every commit `from` shows.
+    pub fn visible_diff(
+        &self,
+        from: &ReadonlyRepo,
+        to: &ReadonlyRepo,
+    ) -> ReadResult<(Vec<CommitId>, Vec<CommitId>)> {
+        let old = UserRevsetExpression::commits(from.view().heads().iter().cloned().collect())
+            .ancestors();
+        let new =
+            UserRevsetExpression::commits(to.view().heads().iter().cloned().collect()).ancestors();
+        Ok((
+            self.expression_commit_ids(to, &old.minus(&new))?,
+            self.expression_commit_ids(to, &new.minus(&old))?,
+        ))
+    }
+
+    /// Where `trunk()` resolves at `repo`, if it does.
+    pub fn trunk_commit(&self, repo: &ReadonlyRepo) -> Option<CommitId> {
+        self.revset_commit_ids(repo, "trunk()", Some(1))
+            .ok()
+            .and_then(|ids| ids.into_iter().next())
+    }
+
+    /// The visible commits of a change at `repo`, sorted; several when it is
+    /// divergent, none when it is gone.
+    pub fn visible_commits(repo: &ReadonlyRepo, change: &ChangeId) -> ReadResult<Vec<CommitId>> {
+        let mut ids: Vec<CommitId> = repo
+            .resolve_change_id(change)
+            .block_on()
+            .map_err(e)?
+            .map(|t| t.visible_with_offsets().map(|(_, id)| id.clone()).collect())
+            .unwrap_or_default();
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Every local bookmark at `repo` with the commits it points at (several
+    /// when it is conflicted).
+    pub fn bookmark_targets(
+        repo: &ReadonlyRepo,
+    ) -> std::collections::BTreeMap<String, Vec<CommitId>> {
+        repo.view()
+            .local_bookmarks()
+            .map(|(name, target)| {
+                let mut ids: Vec<CommitId> = target.present_adds().cloned().collect();
+                ids.sort();
+                (name.as_str().to_owned(), ids)
+            })
+            .collect()
+    }
+
+    /// The first operation on the way from `head` back to `tip` that made
+    /// `tip` part of the log: `tip` itself when integrating it fast-forwarded
+    /// the log, or the operation that merged it with others.
+    pub fn integration_of(&self, head: &Operation, tip: &str) -> ReadResult<Option<Operation>> {
+        let ops: Vec<Operation> = jj_lib::op_walk::walk_ancestors(std::slice::from_ref(head))
+            .take(1000)
+            .try_collect()
+            .block_on()
+            .map_err(e)?;
+        for op in ops {
+            if op.id().hex() == tip {
+                return Ok(Some(op));
+            }
+            if op.parent_ids().len() > 1 && op.parent_ids().iter().any(|p| p.hex() == tip) {
+                return Ok(Some(op));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The first line of a commit's description, or `(no description)`, for messages.
+    pub fn commit_title(repo: &ReadonlyRepo, id: &CommitId) -> String {
+        Self::commit(repo, id).map_or_else(
+            |_| "(unknown commit)".to_owned(),
+            |c| {
+                first_line(c.description())
+                    .map_or_else(|| "(no description)".to_owned(), ToOwned::to_owned)
+            },
+        )
     }
 
     /// The single commit a revision string names.

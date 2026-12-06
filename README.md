@@ -107,13 +107,33 @@ repository, and `jj log` in your terminal all stay as they were.
 - **Discard** forgets the plan. Its operations are left unreferenced for
   `jj util gc` to collect.
 - **Apply** runs `jj op integrate` on the last step and then
-  `jj workspace update-stale`, and offers to undo the whole apply with
-  `jj op restore`.
+  `jj workspace update-stale`, and offers to undo the whole apply.
 
 If the repository changes while a plan is open, for example because you
 edited a file, the plan is replayed on top of the new state, so applying it
 never leaves divergent changes. If a step no longer applies, the plan is
 marked out of date and Apply is disabled until you undo that step or discard.
+
+Other workspaces and agents keep working while you apply. Apply reads the
+plan's *cone*: the commits it rewrites or abandons, their parents and
+children, the parents of the commits it makes, `trunk()`, and the bookmarks
+on any of them or that it moves. An operation that landed meanwhile and left
+the cone alone, such as another workspace's snapshot, is simply merged with
+the plan by `jj op integrate`. One that touched the cone makes the plan
+replay on top of it first. One that raced the integration itself and made
+the merge come out differently (a change gone divergent, someone's new
+commit rebased by the plan) has the plan taken back out at once, keeping
+that operation's work.
+
+Undo of an apply never rewinds anyone else: jj-graph restores the operation
+the apply was merged onto as a new operation on top of the apply, and
+integrates that, so jj merges it with everything since. Work made since on
+top of what the apply rewrote follows it back; other workspaces' work stays
+as it is. (A plain `jj op restore` would rewind every workspace, and
+reverting the apply's operations one by one with `jj op revert` can leave a
+change divergent when someone else rewrote it too.) A full `jj op restore`
+is still there for when a rewind of everything is really meant, and with
+more than one workspace it asks for that to be said explicitly.
 
 jj-graph reads the repository in-process with jj-lib, at any operation,
 including the ones a plan leaves out of the operation log. It loads your
@@ -319,7 +339,8 @@ shows only the workflow views, so it is safe to install for every project. OpenC
 by itself in this checkout. Others reach the same state and plan through the
 `jj-graph` RPC (`rpc.ts`): `state` (now, or `at` an earlier operation) and a
 `changed` event, `run` to add a step, `plan` to undo, redo, discard or apply,
-`restore` to undo an apply, and `show` and `evolog` to read a revision.
+`undoApply` to undo an apply without rewinding anything else, and `show`
+and `evolog` to read a revision.
 
 Elsewhere, install it globally by linking the directory into
 `~/.config/opencode/plugins/jj-graph`, or list it in `opencode.json`. The
@@ -374,8 +395,9 @@ plan, which lives in that server's process.
 [Model Context Protocol](https://modelcontextprotocol.io), on stdin and
 stdout. The agent previews jj commands with `dry_run`, reads the graph each
 step leaves, and makes the plan real with `apply_plan`, which returns the
-operation `restore_operation` takes to undo it. The agent's plan is its own:
-a web UI open on the same repository keeps a separate one.
+operations `undo_apply` takes to undo it without touching anyone else's
+work. The agent's plan is its own: a web UI open on the same repository
+keeps a separate one.
 
 ```sh
 jj-graph mcp [REPO] [--verify-command CMD]
@@ -399,7 +421,8 @@ or for one project, in its `.mcp.json`:
 | `graph` | One line per revision (change id, commit id, title, bookmarks, state, parents), then the jjr diagnostics |
 | `dry_run` | Adds one jj command to the plan once the guardrails pass it |
 | `plan_undo`, `plan_redo`, `plan_discard` | Step through the plan, or drop it |
-| `apply_plan`, `restore_operation` | Make the plan real, and undo that |
+| `apply_plan`, `undo_apply` | Make the plan real beside other workspaces, and undo just that |
+| `restore_operation` | Rewind every workspace to an operation (`jj op restore`); refused with several workspaces unless `allWorkspaces` |
 | `op_log`, `show`, `evolog` | The operation log, a revision's files or diff, a change's earlier versions |
 | `diagnose`, `preflight`, `guard` | The jjr reading of the graph, the pre-flight facts, and a guardrail check for pushes, Git commands, bookmarks and workspaces |
 | `verify_stack`, `publish_plan` | Run the verify command in each revision, then see which layers can be published |

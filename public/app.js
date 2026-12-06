@@ -130,14 +130,22 @@ async function dry(args, { focus = null } = {}) {
 async function applyPlan() {
   const data = await post('/api/apply');
   if (!data) return;
-  const { applied, undoOp } = data.result;
-  toast(`Applied ${applied} operation${applied === 1 ? '' : 's'} to the repository.`, {
+  const { applied, undo } = data.result;
+  const text = `Applied ${applied} operation${applied === 1 ? '' : 's'} to the repository.`;
+  // An apply jj merged with several concurrent operations has no single
+  // operation to undo it to.
+  if (!undo?.before) {
+    toast(text, { ms: 12000 });
+    return;
+  }
+  toast(text, {
     ms: 12000,
     action: {
       label: 'Undo',
       run: async () => {
-        const r = await post('/api/restore', { op: undoOp });
-        if (r) toast('Restored the repository to before the apply.');
+        // Undo only the apply: other workspaces' work since stays.
+        const r = await post('/api/undo-apply', { op: undo.op, before: undo.before });
+        if (r) toast('Undid the apply; everything else stays as it is.');
       },
     },
   });

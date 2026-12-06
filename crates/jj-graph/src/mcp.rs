@@ -40,7 +40,7 @@ fn instructions() -> String {
 1. Call graph to see the revisions (change id, commit id, title, parents).
 2. Call dry_run with one jj command at a time. jj runs it for real on top of the previous step, as an operation it leaves out of the operation log, so the working copy, Git refs and `jj log` stay as they were. The jjr guardrails check every step first and refuse one that would, for example, rewrite immutable history or stack on a divergent change, saying what to do instead.
 3. Read the graph each step returns. plan_undo, plan_redo and plan_discard move through or drop the plan.
-4. apply_plan makes the whole plan real in one operation. It returns an operation id that restore_operation takes to undo the apply.
+4. apply_plan makes the whole plan real. Operations other workspaces or agents ran meanwhile are kept: when they left alone what the plan depends on, jj merges them with it; when they did not, the plan is replayed on top of them first. It returns the operations undo_apply takes to undo the apply, which keeps everyone else's work too. restore_operation rewinds every workspace and is for when that is really wanted.
 
 Name changes by change id, not commit id: a change keeps its id when it is rewritten. Ids of {ID_LEN} characters as graph shows them are expanded to full ids, so a plan survives being replayed when the repository changes underneath it. Before publishing, verify_stack runs the configured build-and-test command in each revision and publish_plan says which layers of a stack can go out now."
     )
@@ -616,15 +616,30 @@ fn tools() -> Vec<Tool> {
         tool(
             "apply_plan",
             "Apply the dry run",
-            "Make the plan real: `jj op integrate` on its last step, then `jj workspace update-stale`. Edits made to the working copy while the plan was open are kept. Returns the operation to pass to restore_operation to undo the whole apply. Refused while the plan is stale.".into(),
+            "Make the plan real: `jj op integrate` on its last step, then `jj workspace update-stale`. Edits made to the working copy while the plan was open are kept, and so are operations other workspaces ran meanwhile: unrelated ones are merged with the plan, ones that touched what it depends on (the changes it rewrites, their parents and children, trunk(), their bookmarks) make it replay on top of them first, and a racing one that would make the merge come out wrong has the plan taken back out. Returns the operations to pass to undo_apply. Refused while the plan is stale.".into(),
             json!({ "type": "object", "properties": { "revset": revset } }),
             false, true, Some(false), false,
         ),
         tool(
+            "undo_apply",
+            "Undo an apply",
+            "Undo apply_plan without rewinding anything else: restore the operation the apply was merged onto, as a new operation on top of the apply, merged with everything since. Other workspaces' and agents' work stays, and work made since on top of what the apply rewrote follows it back; an undo that would leave a change divergent is taken back out. Without arguments, the last apply this server made.".into(),
+            json!({ "type": "object", "properties": {
+                "op": str_prop("The apply's operation, as apply_plan returned it."),
+                "before": str_prop("The operation the apply was merged onto, as apply_plan returned it."),
+                "revset": revset,
+            } }),
+            false, true, Some(false), false,
+        ),
+        tool(
             "restore_operation",
-            "Restore an operation",
-            "Run `jj op restore` for real: put every change, bookmark and working copy back as they were at an earlier operation, and drop any open plan. Use it to undo apply_plan with the operation it returned. To preview a restore first, dry_run `op restore <id>` instead.".into(),
-            json!({ "type": "object", "properties": { "op": str_prop("Operation id, 8 or more hex characters."), "revset": revset }, "required": ["op"] }),
+            "Rewind every workspace to an operation",
+            "Run `jj op restore` for real: put every change, bookmark and working copy, in every workspace, back as they were at an earlier operation, and drop any open plan. Work another workspace or agent did since is lost, so with more than one workspace it is refused unless allWorkspaces is true. To undo apply_plan, use undo_apply. To preview a restore first, dry_run `op restore <id>` instead.".into(),
+            json!({ "type": "object", "properties": {
+                "op": str_prop("Operation id, 8 or more hex characters."),
+                "allWorkspaces": { "type": "boolean", "description": "Rewind every workspace even though the repository has several." },
+                "revset": revset,
+            }, "required": ["op"] }),
             false, true, Some(true), false,
         ),
         tool(
@@ -974,11 +989,52 @@ impl McpServer {
             "apply_plan" => {
                 let r = self.post("/api/apply", json!({ "revset": s("revset") }))?;
                 self.remember(&r["state"]);
-                let output = str_of(&r["result"], "output");
+                let result = &r["result"];
+                let undo = &result["undo"];
+                let mut lines = vec![match undo["before"].as_str() {
+                    Some(before) => format!(
+                        "Applied {} step(s). To undo the whole apply, call undo_apply with op \"{}\" and before \"{before}\".",
+                        result["applied"],
+                        str_of(undo, "op"),
+                    ),
+                    None => format!(
+                        "Applied {} step(s) as operation {}. jj merged it with several concurrent operations at once, so undo_apply cannot take it back out on its own; see op_log.",
+                        result["applied"],
+                        str_of(undo, "op"),
+                    ),
+                }];
+                if undo["merged"].as_bool() == Some(true) {
+                    lines.push(
+                        "Operations other workspaces ran meanwhile were kept: jj merged them with the plan."
+                            .into(),
+                    );
+                }
+                for replay in arr(result, "replayed").iter().filter_map(Value::as_str) {
+                    lines.push(format!("The plan was replayed first, because {replay}."));
+                }
+                let output = str_of(result, "output");
+                if !output.is_empty() {
+                    lines.push(output.to_owned());
+                }
                 Ok(format!(
-                    "Applied {} step(s). To undo the whole apply, call restore_operation with op \"{}\".{}\n\n{}",
-                    r["result"]["applied"],
-                    str_of(&r["result"], "undoOp"),
+                    "{}\n\n{}",
+                    lines.join("\n"),
+                    render_state(&r["state"])
+                ))
+            }
+            "undo_apply" => {
+                let r = self.post(
+                    "/api/undo-apply",
+                    json!({ "op": s("op"), "before": s("before"), "revset": s("revset") }),
+                )?;
+                self.remember(&r["state"]);
+                let result = &r["result"];
+                let output = str_of(result, "output");
+                Ok(format!(
+                    "Undid the apply {}; everything else stays as it is. To redo it, call undo_apply with op \"{}\" and before \"{}\".{}\n\n{}",
+                    short(str_of(result, "undone"), ID_LEN),
+                    str_of(&result["redo"], "op"),
+                    str_of(&result["redo"], "before"),
                     if output.is_empty() {
                         String::new()
                     } else {
@@ -989,7 +1045,14 @@ impl McpServer {
             }
             "restore_operation" => {
                 let op = s("op").unwrap_or_default();
-                let r = self.post("/api/restore", json!({ "op": op, "revset": s("revset") }))?;
+                let r = self.post(
+                    "/api/restore",
+                    json!({
+                        "op": op,
+                        "allWorkspaces": a.get("allWorkspaces").and_then(Value::as_bool).unwrap_or(false),
+                        "revset": s("revset"),
+                    }),
+                )?;
                 self.remember(&r["state"]);
                 let output = str_of(&r["result"], "output");
                 Ok(format!(

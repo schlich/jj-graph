@@ -143,9 +143,9 @@ export default Plugin.define({
         if ("failed" in answer) return context.error(answer.failed, answer.reason, { reason: answer.reason })
         return { ...planResult(answer.text) }
       },
-      restore: async (input, context) => {
-        const { op } = input as { op: string }
-        const answer = await tool("restore_operation", { op })
+      undoApply: async (input, context) => {
+        const { op, before } = input as { op: string; before: string }
+        const answer = await tool("undo_apply", { op, before })
         await refresh()
         if ("failed" in answer) return context.error(answer.failed, answer.reason, { reason: answer.reason })
         return { message: prose(answer.text).split("\n")[0] ?? "" }

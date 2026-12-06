@@ -115,14 +115,19 @@ fn a_dry_run_previews_without_touching_the_repository_then_applies() {
         "{status}"
     );
 
-    // The apply can be undone as one unit.
-    let undo_op = s(&r["result"]["undoOp"]).to_owned();
-    let r = post(&mut app, "/api/restore", json!({ "op": undo_op })).unwrap();
+    // The apply can be undone as one unit, and the edit made meanwhile stays.
+    let undo = r["result"]["undo"].clone();
+    assert_eq!(undo["merged"], false, "{undo}");
+    let r = post(&mut app, "/api/undo-apply", undo.clone()).unwrap();
     assert!(try_node(&r["state"], "feat a\n").is_some());
     assert_eq!(
         strings(&node(&r["state"], "feat b")["parents"]),
         [s(&node(&r["state"], "base")["id"])]
     );
+    assert!(repo.jj(&["status"]).contains("A late.txt"));
+    // An apply that was undone is no longer there to undo.
+    let err = post(&mut app, "/api/undo-apply", json!({})).unwrap_err();
+    assert!(err.contains("No apply to undo"), "{err}");
 }
 
 #[test]

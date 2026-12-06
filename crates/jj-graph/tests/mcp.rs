@@ -118,6 +118,7 @@ fn the_protocol_initialize_ping_tools_list_and_errors() {
         "plan_redo",
         "plan_discard",
         "apply_plan",
+        "undo_apply",
         "restore_operation",
         "op_log",
         "show",
@@ -320,15 +321,47 @@ fn an_agent_previews_a_plan_applies_it_and_restores() {
         "{text}"
     );
     assert_eq!(parent_of(&repo, "feat b"), "feat a");
-    let undo_op = Regex::new(r#"restore_operation with op "([0-9a-f]+)""#)
+    let undo = Regex::new(r#"undo_apply with op "([0-9a-f]+)" and before "([0-9a-f]+)""#)
         .unwrap()
         .captures(&text)
-        .unwrap()[1]
-        .to_owned();
+        .unwrap_or_else(|| panic!("{text}"));
+    let (undo_op, undo_before) = (undo[1].to_owned(), undo[2].to_owned());
 
-    let (text, is_error) = call(&mut server, "restore_operation", json!({ "op": undo_op }));
+    let (text, is_error) = call(
+        &mut server,
+        "undo_apply",
+        json!({ "op": undo_op, "before": undo_before }),
+    );
     assert!(!is_error, "{text}");
+    assert!(text.starts_with("Undid the apply "), "{text}");
     assert_eq!(parent_of(&repo, "feat b"), "base");
+
+    // The undo itself can be undone: it names its own redo.
+    let redo =
+        Regex::new(r#"redo it, call undo_apply with op "([0-9a-f]+)" and before "([0-9a-f]+)""#)
+            .unwrap()
+            .captures(&text)
+            .unwrap_or_else(|| panic!("{text}"));
+    let (text, is_error) = call(
+        &mut server,
+        "undo_apply",
+        json!({ "op": &redo[1], "before": &redo[2] }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(parent_of(&repo, "feat b"), "feat a");
+
+    // A rewind of every workspace is refused while another workspace exists.
+    let other = repo.dir.with_extension("second");
+    repo.jj(&[
+        "workspace",
+        "add",
+        "--name",
+        "second",
+        other.to_str().unwrap(),
+    ]);
+    let (text, is_error) = call(&mut server, "restore_operation", json!({ "op": undo_op }));
+    assert!(is_error && text.contains("allWorkspaces"), "{text}");
+    let _ = std::fs::remove_dir_all(&other);
 
     // Discarding forgets a plan without touching the repository.
     call(

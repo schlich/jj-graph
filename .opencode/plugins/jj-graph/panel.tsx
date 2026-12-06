@@ -32,7 +32,7 @@ import { Graph, type GraphItem } from "./graph"
 import * as M from "./model"
 import { JjGraph } from "./rpc"
 import { changed, connect } from "./source.machine"
-import type { PlanResult, StepResult, Version } from "./tools"
+import type { ApplyUndo, PlanResult, StepResult, Version } from "./tools"
 import * as V from "./view.machine"
 
 export type Ctx = Parameters<Plugin.Setup>[0]
@@ -297,10 +297,10 @@ export function GraphPanel(props: { ctx: Ctx; session: MountedSession }) {
     }
   }
 
-  async function undoApply(op: string) {
+  async function undoApply(undo: ApplyUndo) {
     try {
-      await rpc().restore({ op }, where())
-      ctx.toast.show({ title: "Restored the repository to before the apply.", variant: "success" })
+      await rpc().undoApply({ op: undo.op, before: undo.before }, where())
+      ctx.toast.show({ title: "Undid the apply; everything else stays as it is.", variant: "success" })
     } catch (error) {
       ctx.toast.show({ title: "Cannot undo the apply", description: failure(error), variant: "error" })
     }

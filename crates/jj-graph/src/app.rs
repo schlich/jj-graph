@@ -5,8 +5,10 @@
 //!   `jj --at-op <tip> --no-integrate-operation <command>`
 //! which writes a real operation but leaves it out of the operation log, so
 //! the repository, its Git refs and the working copy stay untouched. The
-//! preview is read back with jj-lib at that operation. "Apply" is
-//! `jj op integrate <tip>` followed by `jj workspace update-stale`;
+//! preview is read back with jj-lib at that operation. "Apply" integrates
+//! the tip with the cone checks of [`crate::integrate`], so operations other
+//! workspaces run meanwhile are kept, followed by `jj workspace
+//! update-stale`; "undo" takes an apply back out the same way, and
 //! "discard" just forgets the tip.
 //!
 //! Every step first passes the jjr guardrails, with the revisions it
@@ -26,6 +28,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use indexmap::IndexMap;
+use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::ReadonlyRepo;
 use jjr::commands::describe_mutation;
 use jjr::commands::parse_jj_args;
@@ -63,12 +66,21 @@ use serde_json::json;
 
 use crate::error::AppError;
 use crate::error::AppResult;
+use crate::integrate;
+use crate::integrate::Integrated;
+use crate::integrate::Integration;
+use crate::integrate::Mode;
 use crate::jj::JjCli;
 use crate::jj::JjRun;
 use crate::repo::OpEntry;
 use crate::repo::RepoContext;
 
 pub const MAX_NODES: usize = 400;
+/// How many times apply replays a plan whose cone keeps moving before it
+/// gives up.
+const MAX_APPLY_ATTEMPTS: usize = 3;
+/// Applies remembered so they can be undone without naming them.
+const MAX_APPLIES: usize = 20;
 const MAX_ELIDED_LOOKUPS: usize = 24;
 const PREFLIGHT_TTL: Duration = Duration::from_secs(5);
 const MAX_VERIFY: usize = 30;
@@ -391,6 +403,8 @@ pub struct App {
     jev: JjrJevAssistant,
     narrator: JjrNarrator,
     runner: JjrRunner,
+    /// The applies this engine made, oldest first, for undo.
+    applied: Vec<Integrated>,
 }
 
 impl App {
@@ -416,6 +430,7 @@ impl App {
             jev,
             narrator,
             runner,
+            applied: Vec::new(),
         }
     }
 
@@ -1209,20 +1224,9 @@ impl App {
         self.plan = Plan::default();
     }
 
-    fn apply(&mut self, s: &Session) -> AppResult<Value> {
-        if self.plan.steps.is_empty() {
-            return Err(AppError::bad("There is no dry run to apply."));
-        }
-        let before = self.snapshot(s)?;
-        self.rebase_plan(s, &before)?;
-        let Some(tip) = self.tip() else {
-            return Err(AppError::bad("The repository already matches the dry run."));
-        };
-        self.jj
-            .run(&["op", "integrate", tip.as_str()], JjRun::default())?;
-        let count = self.plan.steps.len();
-        self.discard();
-        // The working copy is now behind the operation log; bring it forward.
+    /// The working copy is behind the operation log after an integration
+    /// rewrote it; bring it forward.
+    fn update_stale(&self) -> AppResult<String> {
         let out = self.jj.run(
             &["workspace", "update-stale"],
             JjRun {
@@ -1230,16 +1234,129 @@ impl App {
                 ..Default::default()
             },
         )?;
-        Ok(json!({ "applied": count, "undoOp": before, "output": out.stderr.trim() }))
+        Ok(out.stderr.trim().to_owned())
     }
 
-    fn restore(&mut self, op: Option<&str>) -> AppResult<Value> {
+    /// Make the plan real. Its tip is integrated with the cone checks of
+    /// [`integrate`]: operations other workspaces ran meanwhile are merged
+    /// in when they left the plan's cone alone, the plan is replayed on them
+    /// when they did not, and a merge that came out wrong is taken back out.
+    fn apply(&mut self, s: &Session) -> AppResult<Value> {
+        if self.plan.steps.is_empty() {
+            return Err(AppError::bad("There is no dry run to apply."));
+        }
+        let mut replays: Vec<String> = Vec::new();
+        for _ in 0..MAX_APPLY_ATTEMPTS {
+            let head = self.snapshot(s)?;
+            self.rebase_plan(s, &head)?;
+            let Some(tip) = self.tip() else {
+                return Err(AppError::bad("The repository already matches the dry run."));
+            };
+            let base = self.plan.base.clone().unwrap_or(head);
+            match integrate::integrate(&s.ctx, &self.jj, &base, &tip, Mode::Plan)? {
+                Integration::Done(done) => {
+                    let count = self.plan.steps.len();
+                    self.discard();
+                    let output = self.update_stale()?;
+                    self.applied.push(done.clone());
+                    if self.applied.len() > MAX_APPLIES {
+                        self.applied.remove(0);
+                    }
+                    return Ok(json!({
+                        "applied": count,
+                        "undo": done,
+                        "replayed": replays,
+                        "output": output,
+                    }));
+                }
+                Integration::Stale { reasons, .. } => replays.push(reasons.join("; ")),
+                raced => {
+                    return Err(AppError::bad(
+                        integrate::refusal(&raced).unwrap_or_default(),
+                    ));
+                }
+            }
+        }
+        Err(AppError::bad(format!(
+            "The repository kept changing what the plan depends on while it was being applied ({}). Nothing was applied; apply again.",
+            replays.join(" / ")
+        )))
+    }
+
+    /// Undo an apply, without rewinding anything else: the operation the
+    /// apply was merged onto is restored as a new operation on top of it and
+    /// merged with everything since ([`integrate::undo`]). Without `op`, the
+    /// last apply this engine made.
+    fn undo_apply(
+        &mut self,
+        s: &Session,
+        op: Option<&str>,
+        before: Option<&str>,
+    ) -> AppResult<Value> {
+        let checked = |id: Option<&str>| -> AppResult<Option<String>> {
+            match id {
+                None | Some("") => Ok(None),
+                Some(id) if OP_ID.is_match(id) => Ok(Some(id.to_owned())),
+                Some(_) => Err(AppError::bad("Bad operation id.")),
+            }
+        };
+        let (op, before) = match (checked(op)?, checked(before)?) {
+            (Some(op), Some(before)) => (s.ctx.op(&op)?.id().hex(), s.ctx.op(&before)?.id().hex()),
+            (op, None) => {
+                let found = match &op {
+                    Some(op) => {
+                        let full = s.ctx.op(op)?.id().hex();
+                        self.applied.iter().rev().find(|a| a.op == full)
+                    }
+                    None => self.applied.last(),
+                }
+                .ok_or_else(|| {
+                    AppError::bad(
+                        "No apply to undo: name the apply's operation and the operation it was merged onto (op and before).",
+                    )
+                })?;
+                let before = found.before.clone().ok_or_else(|| {
+                    AppError::bad(
+                        "That apply was merged with several concurrent operations at once, so there is no single operation to undo it to. Inspect the operation log.",
+                    )
+                })?;
+                (found.op.clone(), before)
+            }
+            (None, Some(_)) => return Err(AppError::bad("Name the apply's operation too (op).")),
+        };
+        // Working-copy edits are an operation the undo merges with.
+        self.snapshot(s)?;
+        match integrate::undo(&s.ctx, &self.jj, &op, &before)? {
+            Integration::Done(done) => {
+                self.applied.retain(|a| a.op != op);
+                let output = self.update_stale()?;
+                Ok(json!({ "undone": op, "redo": done, "output": output }))
+            }
+            other => Err(AppError::bad(format!(
+                "The apply was not undone. {}",
+                integrate::refusal(&other).unwrap_or_default()
+            ))),
+        }
+    }
+
+    /// `jj op restore` for real: every change, bookmark and working copy
+    /// back as they were at `op`. That rewinds other workspaces too, so with
+    /// more than one workspace it runs only when asked to with
+    /// `all_workspaces`; [`App::undo_apply`] undoes an apply surgically.
+    fn restore(&mut self, s: &Session, op: Option<&str>, all_workspaces: bool) -> AppResult<Value> {
         let op = op
             .filter(|op| OP_ID.is_match(op))
             .ok_or_else(|| AppError::bad("Bad operation id."))?;
+        let head = s.ctx.repo_at(&s.ctx.head_op()?)?;
+        let workspaces = head.view().wc_commit_ids().len();
+        if workspaces > 1 && !all_workspaces {
+            return Err(AppError::bad(format!(
+                "jj op restore rewinds every workspace along with every change and bookmark, and this repository has {workspaces} workspaces, so another workspace's work since then would be lost. To undo an apply, undo it instead, which keeps everyone else's work; to rewind every workspace anyway, ask for allWorkspaces."
+            )));
+        }
         let out = self.jj.run(&["op", "restore", op], JjRun::default())?;
         self.discard();
-        Ok(json!({ "output": out.stderr.trim() }))
+        Ok(json!({ "output": out.stderr.trim(), "workspaces": workspaces }))
     }
 
     /// Undo or redo until the plan has `count` steps.
@@ -1390,8 +1507,15 @@ impl App {
                 let result = self.apply(&s)?;
                 Ok(json!({ "result": result, "state": self.state_in(&s, revset, None)? }))
             }
+            "/api/undo-apply" => {
+                let result = self.undo_apply(&s, body_str(body, "op"), body_str(body, "before"))?;
+                Ok(json!({ "result": result, "state": self.state_in(&s, revset, None)? }))
+            }
             "/api/restore" => {
-                let result = self.restore(body_str(body, "op"))?;
+                let all = field("allWorkspaces")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let result = self.restore(&s, body_str(body, "op"), all)?;
                 Ok(json!({ "result": result, "state": self.state_in(&s, revset, None)? }))
             }
             "/api/jjr/guard" => {

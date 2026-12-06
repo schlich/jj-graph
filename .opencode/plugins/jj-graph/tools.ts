@@ -16,11 +16,19 @@ export interface StepResult {
   readonly message: string
 }
 
+/** The operations `undoApply` takes to undo an apply, and nothing else. */
+export interface ApplyUndo {
+  /** The apply's operation. */
+  readonly op: string
+  /** The operation the apply was merged onto. */
+  readonly before: string
+}
+
 /** What undoing, redoing, discarding or applying did. */
 export interface PlanResult {
   readonly message: string
-  /** After an apply: the operation `restore` takes to undo the whole apply. */
-  readonly undo?: string
+  /** After an apply: what `undoApply` takes to undo the whole apply. */
+  readonly undo?: ApplyUndo
   /** After an apply: how many steps became real. */
   readonly applied?: number
 }
@@ -63,16 +71,19 @@ export function stepResult(text: string): StepResult {
   }
 }
 
-const APPLIED = /^Applied (\d+) step\(s\)\. To undo the whole apply, call restore_operation with op "([0-9a-f]+)"\./
+const APPLIED = /^Applied (\d+) step\(s\)(?:\.| as operation)/
+const UNDO = /call undo_apply with op "([0-9a-f]+)" and before "([0-9a-f]+)"\./
 
 export function planResult(text: string): PlanResult {
   const body = prose(text)
   const applied = APPLIED.exec(body)
   if (!applied) return { message: body.split("\n")[0] ?? "" }
   const steps = Number(applied[1])
+  const undo = UNDO.exec(body)
   return {
     message: `Applied ${steps} step${steps === 1 ? "" : "s"} to the repository.`,
-    undo: applied[2],
+    // Absent when jj merged the apply with several concurrent operations at once.
+    ...(undo ? { undo: { op: undo[1], before: undo[2] } } : {}),
     applied: steps,
   }
 }

@@ -60,9 +60,18 @@ export const JjGraph = Rpc.define({
       output: object,
       errors: { unavailable, refused },
     },
-    /** `jj op restore` for real, as undoing an apply does. Drops any open plan. */
-    restore: {
-      input: { type: "object", properties: { op: string }, required: ["op"], additionalProperties: false },
+    /**
+     * Undo an apply and nothing else (`undo_apply`): the operation it was merged
+     * onto is restored on top of it and merged with everything since, so other
+     * workspaces' and agents' work stays. Takes `ApplyUndo` from tools.ts.
+     */
+    undoApply: {
+      input: {
+        type: "object",
+        properties: { op: string, before: string },
+        required: ["op", "before"],
+        additionalProperties: false,
+      },
       output: object,
       errors: { unavailable, refused },
     },

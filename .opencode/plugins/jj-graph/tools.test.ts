@@ -38,12 +38,26 @@ describe("a dry-run step", () => {
 })
 
 describe("the plan", () => {
-  test("an apply names the operation that undoes it", () => {
+  test("an apply names the operations that undo it", () => {
     const result = planResult(
-      'Applied 2 step(s). To undo the whole apply, call restore_operation with op "7bb5b30fe964528".\nAttempted recovery, but the working copy is not stale.' +
+      'Applied 2 step(s). To undo the whole apply, call undo_apply with op "7bb5b30fe964528" and before "1ca94102bf13".\n' +
+        "Operations other workspaces ran meanwhile were kept: jj merged them with the plan.\n" +
+        "Attempted recovery, but the working copy is not stale." +
         GRAPH,
     )
-    expect(result).toEqual({ message: "Applied 2 steps to the repository.", undo: "7bb5b30fe964528", applied: 2 })
+    expect(result).toEqual({
+      message: "Applied 2 steps to the repository.",
+      undo: { op: "7bb5b30fe964528", before: "1ca94102bf13" },
+      applied: 2,
+    })
+  })
+
+  test("an apply merged with several operations at once cannot be undone on its own", () => {
+    const result = planResult(
+      "Applied 1 step(s) as operation 7bb5b30fe964528. jj merged it with several concurrent operations at once, so undo_apply cannot take it back out on its own; see op_log." +
+        GRAPH,
+    )
+    expect(result).toEqual({ message: "Applied 1 step to the repository.", applied: 1 })
   })
 
   test("undo, redo and discard say what they did", () => {
