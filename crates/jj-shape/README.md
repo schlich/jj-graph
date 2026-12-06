@@ -164,17 +164,31 @@ code still written against the old one, so it would not build.
 
 ## Applying a plan
 
-`normalize` never shows anyone half a plan (`spec/Apply.qnt`). It runs every
-command on a detached chain of operations (`--at-op`,
-`--no-integrate-operation`), then checks the chain's last operation: every
-change has its planned parents, none gained a conflict, every anchor and
-every workspace's working copy has the same tree, and every change's own diff
-is unchanged (item by item, for a change mergiraf merged under `--mergiraf`).
-Only then, and only if the repository's head operation is still
-the one it started from, does it run `jj op integrate`. A failed command or
-check leaves the repository as it was. If another operation races the
-integration and leaves a change divergent, jj-shape reverts its own
-operations with `jj op revert`, which keeps the other one.
+`normalize` never shows anyone half a plan, and never loses anyone else's
+work (`spec/Apply.qnt`). It runs every command on a detached chain of
+operations (`--at-op`, `--no-integrate-operation`), then checks the chain's
+last operation: every change has its planned parents, none gained a
+conflict, every anchor and every workspace's working copy has the same tree,
+and every change's own diff is unchanged (item by item, for a change
+mergiraf merged under `--mergiraf`). A failed command or check leaves the
+repository as it was.
+
+Other workspaces and agents may run operations while jj-shape plans. It
+integrates the chain with the protocol of `src/integrate.rs`, the same as
+jj-graph's apply. The chain's *cone* is what it depends on: the commits it
+rewrites or abandons, their parents and children, the parents of the commits
+it makes, `trunk()`, and the bookmarks on any of them or that it moves.
+
+- An operation since the plan started that left the cone alone, such as
+  another workspace's snapshot, is merged with the plan by
+  `jj op integrate`.
+- One that touched the cone stops the plan, and nothing is applied: plan
+  again on the new state.
+- One that raced the integration itself and made jj's merge come out
+  differently (a change divergent, its new commit rebased by the plan) has
+  the plan taken back out at once, by restoring that operation on top of the
+  merge, which keeps its work. Reverting the plan's own operations with
+  `jj op revert`, as jj-shape once did, can leave the change divergent.
 
 ## Splitting changes: precursors and contracts
 
@@ -287,10 +301,15 @@ safe and makes it less parallel. Other files only count by path.
   `tests/gherkin_examples.rs`: diffs against jj's own output, definitions,
   diagrams, features, skeletons, and merge leaks.
 - `spec/*.qnt`: `quint test` runs the examples; the flake check simulates
-  `NormalizeWide` and `SkeletonWide`, requires every `Witness*` to be
-  violated (so no invariant passes vacuously), and model checks `Apply`
-  (with liveness) and `Skeleton` with TLC. TLC over every graph of
-  `NormalizeTiny` takes about twelve minutes and runs as a remote check.
+  `NormalizeWide`, `SkeletonWide`, and `ApplyWide`, requires every
+  `Witness*` to be violated (so no invariant passes vacuously), and model
+  checks `Apply` (with liveness) and `Skeleton` with TLC. TLC over every
+  graph of `NormalizeTiny` takes about twelve minutes and runs as a remote
+  check.
+- `tests/integrate.rs`: the integration protocol in real repositories: an
+  unrelated operation in another workspace is merged with the plan, one
+  inside the cone stops it, and a racing rewrite of the same change is taken
+  back out, keeping the other operation's work.
 
 ```nu
 # jj, quint, git, Graphviz's dot, and mergiraf on PATH; keep cargo's output

@@ -37,6 +37,13 @@ let
       "WitnessNeverUsesSinks"
       "WitnessNeverDropsAnEdge"
     ];
+    "ApplyWide Apply.qnt" = [
+      "WitnessNeverStale"
+      "WitnessNeverTakesOut"
+      "WitnessNeverUndoes"
+      "WitnessNeverMergesBesideUnrelated"
+      "WitnessNeverUndoesOverRelatedWork"
+    ];
   };
   witnessChecks = lib.concatStrings (
     lib.mapAttrsToList (

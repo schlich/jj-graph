@@ -1,7 +1,7 @@
 //! Normalizing a repository: hoist, plan, run the plan on a detached chain
 //! of operations, check the result, and integrate it only if every check
-//! passes and nothing else happened meanwhile. `spec/Apply.qnt` models this
-//! protocol.
+//! passes and nothing that happened meanwhile touched what it depends on
+//! (`integrate`). `spec/Apply.qnt` models this protocol.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -12,6 +12,7 @@ use crate::commute::{Commutation, fill, same_edit};
 use crate::diff::{FileDiff, parse_git_diff, patch_signature};
 use crate::graph::{Graph, Id};
 use crate::hoist::Split;
+use crate::integrate::{Integration, integrate};
 use crate::jj::{Jj, change, changes, check_mergiraf, commit, mergiraf_resolve, toml_string};
 use crate::load::{Loaded, Scope, load, short};
 use crate::plan::{Step, plan, topological_order};
@@ -175,15 +176,12 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
     // The guide's refactor precursor, then Pass 2: give each change that
     // mixes cosmetic edits with others a change of its cosmetic edits below
     // it, and each hoistable change a change of its contracts.
-    // Every operation of the detached chain, oldest first.
-    let mut chain = Vec::new();
     let mut precursors = Vec::new();
     if opts.cosmetic {
         for (v, s) in &before.symbols {
             if s.has_separable_cosmetics()
                 && let Some(twin) = split_off(jj, &mut op, &before, opts, v, Split::Cosmetic)?
             {
-                chain.push(op.clone());
                 precursors.push((v.clone(), twin));
             }
         }
@@ -194,7 +192,6 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
             if c.hoistable()
                 && let Some(twin) = split_off(jj, &mut op, &before, opts, v, Split::Contracts)?
             {
-                chain.push(op.clone());
                 hoisted.push((v.clone(), twin));
             }
         }
@@ -325,30 +322,39 @@ pub fn normalize(jj: &Jj, opts: &Options) -> Result<Outcome> {
 
     // The last realization is the plan's: its rebases, then its merges.
     let op = realized.op;
-    chain.extend(realized.chain);
     verify(jj, &op, &outcome)?;
 
-    if jj.head_op()? != op0 {
-        bail!("the repository changed while jj-shape was planning; nothing was applied");
-    }
-    jj.integrate(&op)?;
-    // An operation that raced the head check merged with ours; if that made
-    // a change divergent, take ours back and keep theirs.
-    let after = jj.head_op()?;
-    let divergent = jj.commits(&after, &format!("({}) & divergent()", changes(&scope_ids)))?;
-    if !divergent.is_empty() {
-        for o in chain.iter().rev() {
-            jj.revert(o)?;
+    // Operations that landed while jj-shape planned (another workspace's
+    // snapshot, say) are merged with the plan when they left its cone alone;
+    // a racing one that makes the merge come out wrong has the plan taken
+    // back out, keeping its work.
+    match integrate(jj, &op0, &op)? {
+        Integration::Done { op, .. } => {
+            // This workspace's working copy may have been rewritten with the
+            // same tree; tell jj its files are current.
+            let _ = jj.update_stale();
+            outcome.integrated = Some(op);
+            Ok(outcome)
         }
-        bail!(
-            "another operation raced jj-shape's and left changes divergent; jj-shape reverted its own"
-        );
+        Integration::Stale(reasons) => bail!(
+            "the repository changed what the plan depends on while jj-shape was planning ({}); nothing was applied",
+            reasons.join("; ")
+        ),
+        Integration::Raced {
+            reasons,
+            undone: Some(_),
+        } => bail!(
+            "another operation raced jj-shape's and the merge came out wrong ({}); jj-shape took its own back out and kept the other's work",
+            reasons.join("; ")
+        ),
+        Integration::Raced {
+            reasons,
+            undone: None,
+        } => bail!(
+            "another operation raced jj-shape's and the merge came out wrong ({}); inspect `jj op log`",
+            reasons.join("; ")
+        ),
     }
-    // This workspace's working copy may have been rewritten with the same
-    // tree; tell jj its files are current.
-    let _ = jj.update_stale();
-    outcome.integrated = Some(op);
-    Ok(outcome)
 }
 
 /// The requirement cycle that stops a graph, with each requirement's reason.
@@ -381,11 +387,10 @@ fn cycle(l: &Loaded, cycle: crate::graph::RequirementCycle) -> anyhow::Error {
     )
 }
 
-/// A target made on the detached chain: the operation it ends on, the
-/// operations it added, and the changes mergiraf merged.
+/// A target made on the detached chain: the operation it ends on, and the
+/// changes mergiraf merged.
 struct Realized {
     op: String,
-    chain: Vec<String>,
     merged: BTreeSet<Id>,
 }
 
@@ -393,7 +398,6 @@ impl Realized {
     fn none(op: &str) -> Realized {
         Realized {
             op: op.to_owned(),
-            chain: Vec::new(),
             merged: BTreeSet::new(),
         }
     }
@@ -418,7 +422,6 @@ fn realize(
             args.push(node_ref(&start.graph, p));
         }
         r.op = jj.detached(&r.op, &args)?;
-        r.chain.push(r.op.clone());
     }
     if opts.scope.commutation == Commutation::Mergiraf {
         merge_structurally(jj, &mut r, before, start, target, growth)?;
@@ -466,7 +469,6 @@ fn merge_structurally(
         r.op = jj
             .detached(&r.op, &args)
             .with_context(|| format!("merging {} with mergiraf; nothing was applied", short(&v)))?;
-        r.chain.push(r.op.clone());
         r.merged.insert(v);
     }
     Ok(())
